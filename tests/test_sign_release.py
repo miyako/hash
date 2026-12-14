@@ -53,6 +53,14 @@ class SigningTests(unittest.TestCase):
         environment = patch.dict(os.environ, {"RUNNER_TEMP": str(self.runner_temp)})
         environment.start()
         self.addCleanup(environment.stop)
+        # Fixture evidence describes the synthetic run 777. Ambient Actions run
+        # identity (caller workflow, run id/attempt) must not leak into these
+        # tests; test_windows_evidence_binds_this_run_when_github_env_is_present
+        # re-adds each variable explicitly.
+        for name in ("GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+            if name in os.environ:
+                value = os.environ.pop(name)
+                self.addCleanup(os.environ.__setitem__, name, value)
         self.component = self.root / "payload/hash.4dbase"
         self.component.mkdir(parents=True)
         for path, content in (
