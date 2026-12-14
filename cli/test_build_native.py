@@ -29,7 +29,7 @@ class ProvenanceTests(unittest.TestCase):
         self.assertTrue(all(
             path.startswith("cli/") or path in {
                 "go.mod", "version.go", "version_test.go", "package.json", "LICENSE", "scripts/build-native.py",
-                ".github/workflows/native.yml", "hash/Resources/licenses/Go-LICENSE.txt",
+                ".github/workflows/verify.yml", "hash/Resources/licenses/Go-LICENSE.txt",
             } for path in inventory
         ))
         self.assertTrue(all(len(digest) == 64 for digest in inventory.values()))

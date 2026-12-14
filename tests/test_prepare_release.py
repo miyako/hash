@@ -199,24 +199,25 @@ class WorkflowSourceTests(unittest.TestCase):
         self.assertIn("type: choice", workflow)
         self.assertIn("default: patch", workflow)
         self.assertNotIn("inputs.version", workflow)
-        self.assertEqual(workflow.count("source-revision: ${{ needs.preflight.outputs.revision }}"), 2)
-        for name in ("native.yml", "component.yml", "release.yml"):
+        self.assertEqual(workflow.count("source-revision: ${{ needs.preflight.outputs.revision }}"), 1)
+        self.assertEqual(workflow.count("uses: ./.github/workflows/verify.yml"), 1)
+        for name in ("verify.yml", "release.yml"):
             content = (ROOT / ".github/workflows" / name).read_text()
             self.assertIn("name: release-source", content)
             self.assertIn('git checkout --detach "$SOURCE_REVISION"', content)
-        native = (ROOT / ".github/workflows/native.yml").read_text()
-        self.assertNotIn('--source-revision "${{ github.sha }}"', native)
+        verify = (ROOT / ".github/workflows/verify.yml").read_text()
+        self.assertNotIn('--source-revision "${{ github.sha }}"', verify)
 
-    def test_pr_handoff_exercises_reusable_workflows_without_production_jobs(self):
-        validation = (ROOT / ".github/workflows/release-validation.yml").read_text()
-        self.assertIn("pull_request:", validation)
-        self.assertIn("contents: read", validation)
-        for forbidden in ("contents: write", "secrets:", "sign-release.py", "--publish"):
-            self.assertNotIn(forbidden, validation)
-        self.assertIn("--validate-preparation", validation)
-        self.assertIn("uses: ./.github/workflows/native.yml", validation)
-        self.assertIn("uses: ./.github/workflows/component.yml", validation)
-        self.assertEqual(validation.count("source-revision: ${{ needs.prepare.outputs.revision }}"), 2)
+    def test_ci_exercises_reusable_verification_without_production_jobs(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("push:", ci)
+        self.assertIn("pull_request:", ci)
+        self.assertIn("contents: read", ci)
+        for forbidden in ("contents: write", "secrets:", "sign-release.py", "--publish", "windows-sign"):
+            self.assertNotIn(forbidden, ci)
+        self.assertIn("--validate-preparation", ci)
+        self.assertIn("uses: ./.github/workflows/verify.yml", ci)
+        self.assertEqual(ci.count("source-revision: ${{ needs.prepare.outputs.revision }}"), 1)
 
 
 if __name__ == "__main__":

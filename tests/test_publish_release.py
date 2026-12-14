@@ -478,7 +478,7 @@ class WorkflowGates(unittest.TestCase):
         self.assertIn("github.repository == 'miyako/hash'", publish)
         self.assertIn("github.ref == 'refs/heads/main'", publish)
         self.assertIn("inputs.publish", publish)
-        self.assertIn("needs: [preflight, native, component, sign]", publish)
+        self.assertIn("needs: [preflight, verify, sign]", publish)
         self.assertNotIn("always()", publish)
         self.assertNotIn("continue-on-error", workflow)
         self.assertIn("name: release-publish-files", publish)

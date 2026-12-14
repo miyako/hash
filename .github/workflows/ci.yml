@@ -1,25 +1,16 @@
-name: Prepared release source validation
+name: CI
 
 on:
+  push:
+    branches: ["**"]
   pull_request:
-    paths:
-      - .github/workflows/release*.yml
-      - .github/workflows/native.yml
-      - .github/workflows/component.yml
-      - scripts/prepare-release.py
-      - scripts/publish-release.py
-      - scripts/build-native.py
-      - tests/test_prepare_release.py
-      - tests/test_publish_release.py
-      - cli/**
-      - version*.go
-      - package.json
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-validation-${{ github.event.pull_request.number }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,13 +37,8 @@ jobs:
           path: build/release-source/source.bundle
           if-no-files-found: error
           overwrite: true
-  native:
+  verify:
     needs: prepare
-    uses: ./.github/workflows/native.yml
-    with:
-      source-revision: ${{ needs.prepare.outputs.revision }}
-  component:
-    needs: prepare
-    uses: ./.github/workflows/component.yml
+    uses: ./.github/workflows/verify.yml
     with:
       source-revision: ${{ needs.prepare.outputs.revision }}

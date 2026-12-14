@@ -78,7 +78,7 @@ def source_inventory():
         ROOT / "package.json",
         ROOT / "LICENSE",
         ROOT / "scripts" / "build-native.py",
-        ROOT / ".github" / "workflows" / "native.yml",
+        ROOT / ".github" / "workflows" / "verify.yml",
         RESOURCES / "licenses" / "Go-LICENSE.txt",
     ]
     paths += sorted((ROOT / "cli").rglob("*.go"))

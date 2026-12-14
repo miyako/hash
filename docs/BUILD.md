@@ -22,7 +22,7 @@ See `python3 scripts/build-native.py --help` for native build controls. Builds
 record actual source inputs, toolchain, flags, targets, licenses, and executable
 checksums in `Resources/native-provenance.json`, including exact Go driver,
 compiler, linker, assembler, and VERSION-file checksums. A cross build does **not** prove
-native execution. `.github/workflows/native.yml` retains native macOS Intel/ARM
+native execution. The reusable `.github/workflows/verify.yml` retains native macOS Intel/ARM
 and Windows x64/ARM runner jobs; queued runners are not failed or passed tests.
 
 The 4D harness creates isolated projects under `build/4d/`, copies all inputs
@@ -90,8 +90,8 @@ verification, matching native source revision, and a clean source tree.
 Its native checksums describe bytes after local ad-hoc signing but before
 Developer ID signing. Keep these records separate from final distribution hashes.
 
-Run the manually dispatched **Signed notarized release** workflow from a
-reviewed branch. It prepares one immutable version commit, then calls both native and component workflows in
+Run the manually dispatched **Build & Release** workflow (`release.yml`) from a
+reviewed branch. It prepares one immutable version commit, then calls the reusable native and component verification workflow in
 the same run, checks every native execution receipt against the bundled bytes,
 and requires diagnostic-free real compilation and installed execution. Only its
 trusted dispatch signing job receives these six repository secrets:
@@ -212,13 +212,13 @@ verification before create-only tagging and publication. Record the recovery
 separately; do not rewrite the original signing/run provenance or pretend its
 failed publication job passed.
 
-The read-only **Prepared release source validation** PR workflow exercises this
-same preparation, bundle artifact and reusable four-host/component workflow
-handoff on a local patch commit. It never calls release APIs, persists a source
+The read-only **CI** workflow (`ci.yml`) exercises this
+same preparation, bundle artifact and reusable four-host/component verification
+handoff on a local patch commit for every push and pull request. It never calls release APIs, persists a source
 ref or runs signing/publication. This is separate from the manual production
 workflow, whose signing and publication jobs still exclude PR events.
 
-In GitHub's **Actions** tab, select **Signed notarized release**, then **Run
+In GitHub's **Actions** tab, select **Build & Release**, then **Run
 workflow**. For publication, select branch **main**, choose the increment and
 enable **Publish a NEW version from main after all gates**. For a
 candidate-only rehearsal, leave that checkbox off (the default); feature branches
