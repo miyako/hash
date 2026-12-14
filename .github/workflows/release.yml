@@ -71,9 +71,89 @@ jobs:
     uses: ./.github/workflows/component.yml
     with:
       source-revision: ${{ needs.preflight.outputs.revision }}
+  windows-sign-input:
+    # Stage the exact native-tested Windows helpers for central Authenticode
+    # signing. The central service accepts only the allowlisted file set from a
+    # workflow_dispatch run on refs/heads/main of the policy-pinned workflow.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'miyako/hash' &&
+      github.ref == 'refs/heads/main'
+    needs: [preflight, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-2025
+          path: build/native-windows-2025
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-11-arm
+          path: build/native-windows-11-arm
+      - name: Extract the exact native-tested Windows executables
+        run: |
+          set -euo pipefail
+          mkdir -p unsigned
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          staging = {
+              "hash-amd64.exe": ("native-windows-2025", "bin/Windows/hash.exe"),
+              "hash-arm64.exe": ("native-windows-11-arm", "bin/WindowsARM/hash.exe"),
+          }
+          for staged, (host, resource) in staging.items():
+              folder = Path("build") / host
+              manifests = list(folder.rglob("native-provenance.json"))
+              assert len(manifests) == 1, manifests
+              provenance = json.loads(manifests[0].read_text(encoding="utf-8"))
+              expected = provenance["artifacts"][resource]
+              sources = [p for p in folder.rglob(resource.split("/")[-1])]
+              assert len(sources) == 1, sources
+              data = sources[0].read_bytes()
+              assert (hashlib.sha256(data).hexdigest() == expected["sha256"]
+                      and len(data) == expected["size"]), resource
+              Path("unsigned", staged).write_bytes(data)
+              print(f"staged {staged} sha256={expected['sha256']}")
+          PY
+      - name: Upload the raw unsigned executables
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: unsigned
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  windows-sign:
+    # Sign through the central service (shadow model: sign once, at the source).
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'miyako/hash' &&
+      github.ref == 'refs/heads/main'
+    needs: [preflight, windows-sign-input]
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-sign-input.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-sign-input.outputs.artifact-digest }}
   sign:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'miyako/hash'
-    needs: [preflight, native, component]
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'miyako/hash' &&
+      github.ref == 'refs/heads/main'
+    needs: [preflight, native, component, windows-sign-input, windows-sign]
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -100,6 +180,28 @@ jobs:
           path: build/release-inputs
       - name: Require exact-source four-host execution and clean real 4D reports
         run: python3 scripts/verify-release-inputs.py
+      - name: Download the exact central signed Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          path: build/windows-signed
+          merge-multiple: true
+      - name: Download the exact staged unsigned Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.windows-sign-input.outputs.artifact-id }}
+          path: build/windows-unsigned
+          merge-multiple: true
+      - name: Verify the central Windows signing artifact and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_ARTIFACT_ID: ${{ needs.windows-sign.outputs.signed-artifact-id }}
+          SIGNED_ARTIFACT_DIGEST: ${{ needs.windows-sign.outputs.signed-artifact-digest }}
+          UNSIGNED_ARTIFACT_ID: ${{ needs.windows-sign-input.outputs.artifact-id }}
+          UNSIGNED_ARTIFACT_DIGEST: ${{ needs.windows-sign-input.outputs.artifact-digest }}
+        run: |
+          python3 scripts/verify-signed-windows.py build/windows-signed \
+            --unsigned-root build/windows-unsigned
       - name: Sign actual code objects and notarize both distributions
         env:
           APPLE_DEVELOPER_ID_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE }}
@@ -108,7 +210,13 @@ jobs:
           NOTARYTOOL_APPLE_ID: ${{ secrets.NOTARYTOOL_APPLE_ID }}
           NOTARYTOOL_PASSWORD: ${{ secrets.NOTARYTOOL_PASSWORD }}
           NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
-        run: python3 scripts/sign-release.py --input build/release --output build/signed-release
+          WINDOWS_UNSIGNED_ARTIFACT_ID: ${{ needs.windows-sign-input.outputs.artifact-id }}
+          WINDOWS_UNSIGNED_ARTIFACT_DIGEST: ${{ needs.windows-sign-input.outputs.artifact-digest }}
+        run: |
+          python3 scripts/sign-release.py --input build/release --output build/signed-release \
+            --windows-evidence build/windows-signed \
+            --windows-unsigned-artifact-id "$WINDOWS_UNSIGNED_ARTIFACT_ID" \
+            --windows-unsigned-artifact-digest "$WINDOWS_UNSIGNED_ARTIFACT_DIGEST"
       - name: Provision checksum-pinned 20.8 headless engine
         run: |
           set -euo pipefail
@@ -142,6 +250,7 @@ jobs:
             build/4d/*-compile.json
             build/4d/verification.json
             build/4d/executions/
+            build/windows-signed/
           if-no-files-found: error
       - name: Validate the exact final public asset set and checksums
         env:

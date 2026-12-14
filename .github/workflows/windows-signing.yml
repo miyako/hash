@@ -1,0 +1,111 @@
+name: Windows signing canary
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: hash-windows-signing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned Windows canary executables
+    if: >-
+      github.repository == 'miyako/hash' &&
+      github.repository_id == '1444347368' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.1'
+          cache: false
+      - name: Cross-build both Windows helper architectures
+        shell: pwsh
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force unsigned | Out-Null
+          foreach ($pair in @(@('amd64', 'hash-amd64.exe'), @('arm64', 'hash-arm64.exe'))) {
+            $env:GOOS = 'windows'
+            $env:GOARCH = $pair[0]
+            go build -trimpath -buildvcs=false -mod=readonly -ldflags "-s -w -buildid=" `
+              -o "unsigned/$($pair[1])" ./cli
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Upload the raw unsigned executables
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: unsigned
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    name: Sign through the central service
+    needs: build
+    if: >-
+      github.repository == 'miyako/hash' &&
+      github.repository_id == '1444347368' &&
+      github.repository_owner_id == '1725068' &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.build.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.build.outputs.artifact-digest }}
+
+  verify:
+    name: Verify signed artifact and evidence
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SIGNED_ARTIFACT_ID: ${{ needs.sign.outputs.signed-artifact-id }}
+      SIGNED_ARTIFACT_DIGEST: ${{ needs.sign.outputs.signed-artifact-digest }}
+      UNSIGNED_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+      UNSIGNED_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the exact signed artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed-artifact-id }}
+          path: signed-artifact
+          merge-multiple: true
+      - name: Download the exact staged unsigned artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: unsigned-artifact
+          merge-multiple: true
+      - name: Verify artifact layout, evidence, and file hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/verify-signed-windows.py signed-artifact \
+            --unsigned-root unsigned-artifact

@@ -23,6 +23,20 @@ The output directory must not exist. Only an output containing provenance.json
 and SHA256SUMS is complete. Failed runs retain redacted receipts, not credentials.
 Signed extracted payloads are component/hash.4dbase and standalone/hash.
 This gate does not replace the subsequent real-4D signed-component runtime test.
+
+Windows Authenticode (--windows-evidence): the two Windows helpers bundled in
+the component are signed by the central miyako/4d-windows-signing service in a
+previous job of the same release run (shadow-model: sign once at the source).
+--windows-evidence names the downloaded central artifact root with
+evidence.json plus original/ and signed/ copies of the staged policy files
+(hash-amd64.exe, hash-arm64.exe). This gate re-validates the evidence offline:
+exact layout, caller/service/policy binding, this revision, this run, the
+unsigned artifact id/digest, publisher subject/EKU/timestamp roots, PE
+machine/architecture match, and that each preserved original byte-matches the
+native-tested executable embedded in the pre-sign component provenance before
+the signed bytes replace the component copies and enter both distributions.
+The API-level artifact/run metadata is verified separately in the workflow
+against the exact reusable-workflow outputs.
 """
 import argparse
 import base64
@@ -54,6 +68,31 @@ CODE = {CLI: {"arm64", "x86_64"}, DYLIB: {"arm64"}}
 NATIVE = {"bin/macOS/hash", "bin/Windows/hash.exe", "bin/WindowsARM/hash.exe"}
 NATIVE_HOSTS = {"native-macos-15-intel", "native-macos-15",
                 "native-windows-2025", "native-windows-11-arm"}
+# Staged central-policy file name -> component resource. The central service
+# only signs the exact allowlisted file set; these map back onto the bundled
+# native executables once Authenticode evidence is validated.
+WINDOWS = {
+    "hash-amd64.exe": "bin/Windows/hash.exe",
+    "hash-arm64.exe": "bin/WindowsARM/hash.exe",
+}
+WINDOWS_MACHINE = {"hash-amd64.exe": 0x8664, "hash-arm64.exe": 0xAA64}
+REPOSITORY = "miyako/hash"
+REPOSITORY_ID = "1444347368"
+OWNER_ID = "1725068"
+CALLER_WORKFLOW = f"{REPOSITORY}/.github/workflows/release.yml@refs/heads/main"
+CENTRAL_SIGNING = (
+    "miyako/4d-windows-signing/.github/workflows/sign-windows.yml"
+    "@64b109de5473650452815bffe045dc2006abfaf4"
+)
+CENTRAL_POLICY_REF = "miyako/4d-windows-signing@refs/heads/main"
+PUBLISHER_SUBJECT = (
+    "CN=株式会社フォーディー・ジャパン, O=株式会社フォーディー・ジャパン, "
+    "L=渋谷区, S=Tokyo-to, C=JP"
+)
+PROFILE_EKU = "1.3.6.1.4.1.311.97.463203905.194164305.189419576.777365369"
+PUBLISHER_ROOT_SHA256 = (
+    "5367f20c7ade0e2bca790915056d086b720c33c1fa2a2661acf787e3292e1270"
+)
 MACHO = {bytes.fromhex(value) for value in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe",
     "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
@@ -221,6 +260,125 @@ def validate_code_inventory(component):
         raise GateError("Expected exactly the universal CLI and compiled arm64 4D dylib")
 
 
+def is_pe(data, machine):
+    """Require a PE32+ executable for the exact expected machine type."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        return False
+    offset = int.from_bytes(data[0x3C:0x40], "little")
+    if offset + 26 > len(data) or data[offset:offset + 4] != b"PE\0\0":
+        return False
+    return (int.from_bytes(data[offset + 4:offset + 6], "little") == machine
+            and int.from_bytes(data[offset + 24:offset + 26], "little") == 0x20B)
+
+
+def normalize_digest(value):
+    match = re.fullmatch(r"(?:sha256:)?([0-9a-fA-F]{64})", str(value or ""))
+    if match is None:
+        raise GateError("SHA-256 digest is missing or malformed")
+    return match.group(1).lower()
+
+
+def validate_windows_evidence(evidence_directory, component, revision,
+                              unsigned_artifact_id, unsigned_artifact_digest):
+    """Re-validate the central Authenticode evidence against this exact release."""
+    root = Path(evidence_directory)
+    if root.is_symlink() or not root.is_dir():
+        raise GateError("Windows evidence directory is missing")
+    if any(path.is_symlink() for path in root.rglob("*")):
+        raise GateError("Windows evidence contains a symbolic link")
+    expected_layout = {"evidence.json"}
+    for name in WINDOWS:
+        expected_layout.update((f"original/{name}", f"signed/{name}"))
+    actual = {path.relative_to(root).as_posix()
+              for path in root.rglob("*") if path.is_file()}
+    if actual != expected_layout:
+        raise GateError(f"Windows evidence has an unexpected layout: {sorted(actual)}")
+    try:
+        evidence = json.loads((root / "evidence.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise GateError("Central Windows evidence is not readable JSON") from None
+    source = evidence.get("source") if isinstance(evidence, dict) else None
+    expected_source = {
+        "repository": REPOSITORY,
+        "repository_id": REPOSITORY_ID,
+        "owner_id": OWNER_ID,
+        "workflow_ref": CALLER_WORKFLOW,
+        "service_workflow_ref": CENTRAL_SIGNING,
+        "ref": "refs/heads/main",
+        "event": "workflow_dispatch",
+        "policy_ref": CENTRAL_POLICY_REF,
+    }
+    if not isinstance(source, dict) or evidence.get("schema_version") != 1:
+        raise GateError("Central Windows evidence metadata is malformed")
+    for field, value in expected_source.items():
+        if source.get(field) != value:
+            raise GateError(f"Central Windows evidence field {field!r} does not match this release")
+    if not re.fullmatch(r"[0-9a-f]{40}", str(source.get("policy_sha", ""))):
+        raise GateError("Central Windows evidence lacks a policy revision")
+    if source.get("commit") != revision:
+        raise GateError("Central Windows evidence does not bind this source revision")
+    if os.environ.get("GITHUB_WORKFLOW_REF", CALLER_WORKFLOW) != CALLER_WORKFLOW:
+        raise GateError("Windows evidence may only be consumed from the allowlisted release workflow")
+    for field, env_name in (("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
+        if env_name in os.environ and str(source.get(field)) != os.environ[env_name]:
+            raise GateError(f"Central Windows evidence {field} is not this run")
+    if str(source.get("artifact_id")) != str(unsigned_artifact_id):
+        raise GateError("Central Windows evidence binds a different unsigned artifact")
+    if normalize_digest(source.get("artifact_sha256")) != normalize_digest(unsigned_artifact_digest):
+        raise GateError("Central Windows evidence does not bind the unsigned artifact digest")
+    files = evidence.get("files")
+    if (not isinstance(files, list) or len(files) != len(WINDOWS)
+            or {item.get("path") for item in files if isinstance(item, dict)} != set(WINDOWS)
+            or len({item.get("path") for item in files if isinstance(item, dict)}) != len(WINDOWS)):
+        raise GateError("Central Windows evidence does not cover exactly the approved executables")
+    native = json.loads((component / "Resources/native-provenance.json").read_text())
+    records = {}
+    for item in sorted(files, key=lambda entry: entry["path"]):
+        name = item["path"]
+        signature = item.get("signature") if isinstance(item, dict) else None
+        if not isinstance(signature, dict):
+            raise GateError(f"Central signature evidence is malformed: {name}")
+        original = (root / "original" / name).read_bytes()
+        signed = (root / "signed" / name).read_bytes()
+        original_hash = hashlib.sha256(original).hexdigest()
+        signed_hash = hashlib.sha256(signed).hexdigest()
+        if (not is_pe(original, WINDOWS_MACHINE[name])
+                or not is_pe(signed, WINDOWS_MACHINE[name])
+                or normalize_digest(item.get("original_sha256")) != original_hash
+                or normalize_digest(item.get("signed_sha256")) != signed_hash
+                or original_hash == signed_hash
+                or signature.get("valid") is not True
+                or signature.get("timestamped") is not True
+                or signature.get("subject") != PUBLISHER_SUBJECT
+                or signature.get("profile_eku") != PROFILE_EKU
+                or str(signature.get("signer_root_sha256", "")).lower() != PUBLISHER_ROOT_SHA256
+                or str(signature.get("timestamp_root_sha256", "")).lower() != PUBLISHER_ROOT_SHA256):
+            raise GateError(f"Signed bytes or central Authenticode evidence failed verification: {name}")
+        resource = component / "Resources" / WINDOWS[name]
+        bundled = json.loads(json.dumps(native["artifacts"][WINDOWS[name]]))
+        if (resource.read_bytes() != original
+                or bundled.get("sha256") != original_hash):
+            raise GateError(f"Staged executable is not the native-tested bytes: {name}")
+        records[WINDOWS[name]] = {
+            "staged": name, "original_sha256": original_hash,
+            "signed_sha256": signed_hash, "subject": signature["subject"],
+            "profile_eku": signature["profile_eku"],
+            "signer_root_sha256": str(signature["signer_root_sha256"]).lower(),
+            "timestamp_root_sha256": str(signature["timestamp_root_sha256"]).lower(),
+        }
+    return {
+        "central_workflow_ref": CENTRAL_SIGNING,
+        "central_policy_ref": CENTRAL_POLICY_REF,
+        "caller_workflow_ref": CALLER_WORKFLOW,
+        "policy_sha": str(source["policy_sha"]),
+        "unsigned_artifact": {"id": str(unsigned_artifact_id),
+                              "sha256": normalize_digest(unsigned_artifact_digest)},
+        "run_id": str(source["run_id"]), "run_attempt": str(source["run_attempt"]),
+        "evidence_sha256": sha256(root / "evidence.json"),
+        "files": records,
+    }
+
+
 def verify_signature(runner, path, team, identity, architectures=None):
     runner.run("verify strict signature", [
         "/usr/bin/codesign", "--verify", "--strict", "--all-architectures", path])
@@ -261,7 +419,8 @@ def verify_signature(runner, path, team, identity, architectures=None):
     return results
 
 
-def validate_ticket_log(log, path, submission, expected_tickets):
+def validate_ticket_log(log, path, submission, expected_tickets,
+                        optional_paths=None, windows_tickets=None):
     if (not isinstance(log, dict) or type(log.get("logFormatVersion")) is not int
             or log.get("logFormatVersion") != 1
             or str(log.get("jobId", "")).lower() != submission.lower()
@@ -273,21 +432,34 @@ def validate_ticket_log(log, path, submission, expected_tickets):
     contents = log.get("ticketContents")
     if not expected_tickets or not isinstance(contents, list) or not contents:
         raise GateError("Notary log has no required ticket coverage")
+    # Authenticode-signed Windows executables inside a container may or may not
+    # receive their own tickets; they are recorded when present, never required.
+    optional = {f"{path.name}/{relative}" for relative in (optional_paths or ())}
     observed = {}
+    extras = []
     for item in contents:
         if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
                 or item.get("arch") not in (None, "arm64", "x86_64")
-                or item.get("digestAlgorithm") != "SHA-256"
-                or not isinstance(item.get("cdhash"), str)
-                or not re.fullmatch(r"[a-fA-F0-9]{40}", item["cdhash"])):
+                or item.get("digestAlgorithm") != "SHA-256"):
             raise GateError("Malformed notarization ticket contents")
         key = (item["path"], item.get("arch"))
-        cdhash = item["cdhash"].lower()
+        cdhash = item.get("cdhash")
+        if item["path"] in optional:
+            if (key[1] is not None
+                    or (cdhash not in (None, "")
+                        and not re.fullmatch(r"[a-fA-F0-9]{40}", str(cdhash)))):
+                raise GateError("Unexpected notarization ticket shape for the Windows payload")
+            extras.append({"path": item["path"], "cdhash": str(cdhash or "")})
+            continue
+        if not isinstance(cdhash, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", cdhash):
+            raise GateError("Malformed notarization ticket contents")
         if key in observed and observed[key] != cdhash:
             raise GateError("Conflicting notarization tickets for the same code slice")
         observed[key] = cdhash
     if observed != expected_tickets:
         raise GateError("Notary ticket coverage does not match every expected path/architecture/CDHash")
+    if windows_tickets is not None:
+        windows_tickets.extend(extras)
     return [{"path": name, "arch": arch, "cdhash": cdhash, "digestAlgorithm": "SHA-256"}
             for (name, arch), cdhash in sorted(observed.items(), key=lambda item: str(item[0]))]
 
@@ -300,7 +472,7 @@ def expected_ticket_contents(archive_name, payload, container=None):
     return expected
 
 
-def notarize(runner, path, keychain, timeout, expected_tickets):
+def notarize(runner, path, keychain, timeout, expected_tickets, optional_relative_paths=None):
     authentication = ["--keychain-profile", "hash-release-notary", "--keychain", keychain]
     start = len(runner.events)
     failed = False
@@ -344,10 +516,15 @@ def notarize(runner, path, keychain, timeout, expected_tickets):
         log = json.loads(raw_log)
     except ValueError:
         raise GateError("Accepted notarization returned a malformed log") from None
-    coverage = validate_ticket_log(log, path, submission, expected_tickets)
-    return {"id": submission, "status": "Accepted", "submitted_sha256": sha256(path),
-            "log": {"path": log_path.name, "sha256": sha256(log_path)},
-            "ticket_contents": coverage}
+    windows_tickets = []
+    coverage = validate_ticket_log(
+        log, path, submission, expected_tickets, optional_relative_paths, windows_tickets)
+    result = {"id": submission, "status": "Accepted", "submitted_sha256": sha256(path),
+              "log": {"path": log_path.name, "sha256": sha256(log_path)},
+              "ticket_contents": coverage}
+    if windows_tickets:
+        result["windows_tickets"] = windows_tickets
+    return result
 
 
 def transient_staple_network_error(event):
@@ -539,7 +716,7 @@ def cleanup_release(output):
         shutil.rmtree(private)
 
 
-def sign_release(source, output, secrets, notary_timeout):
+def sign_release(source, output, secrets, notary_timeout, windows=None):
     private = private_directory()
     # An existing private directory can belong to another active/stale operation.
     # Never reuse, overwrite or silently delete it; the workflow owns recovery.
@@ -580,6 +757,14 @@ def sign_release(source, output, secrets, notary_timeout):
                 or set(native_proof.get("native_execution", {})) != NATIVE_HOSTS):
             raise GateError("Native CI proof does not match the pre-sign release")
         shutil.copyfile(native_proof_path, output / "pre-sign-native-verification.json")
+        windows_signing = None
+        if windows is not None:
+            windows_signing = validate_windows_evidence(
+                windows["evidence"], component, revision.strip(),
+                windows["unsigned_artifact_id"], windows["unsigned_artifact_digest"])
+            for name, resource in WINDOWS.items():
+                shutil.copyfile(windows["evidence"] / "signed" / name,
+                                component / "Resources" / resource)
         for relative, expected in CODE.items():
             stdout, _ = runner.run("inspect code architectures", [
                 "/usr/bin/lipo", "-archs", component / relative])
@@ -624,9 +809,15 @@ def sign_release(source, output, secrets, notary_timeout):
             signatures[relative] = verify_signature(runner, path, team, identity, CODE[relative])
         before = provenance["component_files"]
         after = inventory(component)
+        expected_changes = set(CODE)
+        if windows_signing:
+            expected_changes |= {"Resources/" + resource for resource in WINDOWS.values()}
         if (set(before) != set(after)
-                or {p for p in before if before[p] != after[p]} != set(CODE)):
-            raise GateError("Signing must change exactly the two expected code objects")
+                or {p for p in before if before[p] != after[p]} != expected_changes):
+            raise GateError("Signing must change exactly the expected code objects")
+        optional_windows = (
+            {f"hash.4dbase/Resources/{resource}" for resource in WINDOWS.values()}
+            if windows_signing else None)
         standalone = output / "standalone"
         standalone.mkdir()
         shutil.copy2(component / CLI, standalone / "hash")
@@ -645,7 +836,8 @@ def sign_release(source, output, secrets, notary_timeout):
         for name, payload in (("hash.zip", component_payload),
                               ("hash-cli-macOS.zip", standalone_payload)):
             submissions[name] = notarize(
-                runner, output / name, keychain, notary_timeout, expected_ticket_contents(name, payload))
+                runner, output / name, keychain, notary_timeout,
+                expected_ticket_contents(name, payload), optional_windows)
         for folder, name in ((output / "component", "hash.dmg"),
                              (standalone, "hash-cli-macOS.dmg")):
             dmg = output / name
@@ -658,8 +850,10 @@ def sign_release(source, output, secrets, notary_timeout):
                 "--keychain", keychain, "--timestamp", dmg])
             signatures[name] = verify_signature(runner, dmg, team, identity)
             payload = component_payload if folder == output / "component" else standalone_payload
-            submissions[name] = notarize(runner, dmg, keychain, notary_timeout,
-                                        expected_ticket_contents(name, payload, signatures[name]))
+            submissions[name] = notarize(
+                runner, dmg, keychain, notary_timeout,
+                expected_ticket_contents(name, payload, signatures[name]),
+                optional_windows if folder == output / "component" else None)
             staple(runner, dmg)
             runner.run(f"validate staple {name}", ["/usr/bin/xcrun", "stapler", "validate", dmg])
             stapled_signature = verify_signature(runner, dmg, team, identity)
@@ -722,8 +916,15 @@ def sign_release(source, output, secrets, notary_timeout):
             "runtime": "Signed-component real-4D execution is a separate required downstream gate.",
             "standalone_runtime": "Signed CLI contract tested natively and under Rosetta when available.",
             "native_provenance": "Embedded native provenance describes pre-sign bytes; use final inventories.",
+            "windows_authenticode": (
+                "Windows helpers signed by the central service before macOS signing; "
+                "central evidence re-validated offline and originals bound to native-tested bytes."
+                if windows_signing else
+                "No Windows Authenticode evidence was supplied; helpers ship unsigned."),
         },
     }
+    if windows_signing:
+        manifest["windows_signing"] = windows_signing
     write_json(output / "provenance.json", manifest)
     (output / "SHA256SUMS").write_text(
         "".join(f"{digest}  {path}\n" for path, digest in inventory(output).items()), encoding="utf-8")
@@ -738,6 +939,12 @@ def main():
                         help="Remove fixed RUNNER_TEMP private state; no secrets required")
     parser.add_argument("--notary-timeout", type=int, default=1200,
                         help="Seconds per submission, 60..3600 (four submissions)")
+    parser.add_argument("--windows-evidence", type=Path, default=None,
+                        help="Downloaded central signing artifact root (evidence.json, original/, signed/)")
+    parser.add_argument("--windows-unsigned-artifact-id", default="",
+                        help="upload-artifact v4 ID of the staged unsigned Windows executables")
+    parser.add_argument("--windows-unsigned-artifact-digest", default="",
+                        help="upload-artifact v4 SHA-256 digest of the staged unsigned Windows executables")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("Developer ID signing requires macOS")
@@ -757,6 +964,19 @@ def main():
         parser.error("All six signing environment variables and a valid team ID are required")
     if not os.environ.get("RUNNER_TEMP") or not Path(os.environ["RUNNER_TEMP"]).is_dir():
         parser.error("RUNNER_TEMP must name an existing runner-owned directory")
+    windows = None
+    if args.windows_evidence is not None:
+        if not args.windows_unsigned_artifact_id or not args.windows_unsigned_artifact_digest:
+            parser.error("--windows-evidence requires the unsigned artifact id and digest")
+        try:
+            normalize_digest(args.windows_unsigned_artifact_digest)
+        except GateError:
+            parser.error("--windows-unsigned-artifact-digest must be a SHA-256 digest")
+        windows = {
+            "evidence": args.windows_evidence.resolve(),
+            "unsigned_artifact_id": args.windows_unsigned_artifact_id,
+            "unsigned_artifact_digest": args.windows_unsigned_artifact_digest,
+        }
     source, output = args.input.resolve(), args.output.resolve()
     if output == source or output in source.parents or source in output.parents:
         parser.error("Input and output directories must be disjoint")
@@ -766,7 +986,7 @@ def main():
     handlers = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         try:
-            sign_release(source, output, secrets, args.notary_timeout)
+            sign_release(source, output, secrets, args.notary_timeout, windows)
         except Exception:
             # No raw exception: subprocess arguments or malformed input can contain credentials.
             print("Release signing failed; inspect redacted signing-receipts.json. No release is complete.",

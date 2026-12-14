@@ -127,7 +127,32 @@ CLI) must receive explicit notarization `Accepted` results. Accompanying DMGs ar
 separately signed, notarized, stapled and validated for offline ticket carriage.
 ZIPs and raw CLIs cannot be stapled: notarized ZIP distribution relies on Apple's
 online ticket lookup. Payload signatures and DMG container signatures/assessments
-are checked separately. Windows binaries are not Apple-signed or notarized.
+are checked separately. Windows helpers receive Authenticode signatures instead
+of Apple signatures; see "Windows Authenticode signing" below.
+
+## Windows Authenticode signing
+
+The two Windows helpers bundled in the component (`bin/Windows/hash.exe` and
+`bin/WindowsARM/hash.exe`) are signed by the central
+`miyako/4d-windows-signing` service before the macOS signing gate, following
+the same model as `miyako/shadow`: sign once, at the source. The release
+workflow stages the exact native-tested executables as `hash-amd64.exe` and
+`hash-arm64.exe` (allowlisted centrally in `policy/signing-policy.json` for
+`miyako/hash`, workflow `release.yml` on `refs/heads/main`, `workflow_dispatch`
+only), uploads them digest-bound, and calls the pinned reusable
+`sign-windows.yml` workflow with an OIDC identity token. The service signs via
+the reviewed Azure Trusted Signing profile, preserves the originals and
+`evidence.json`, and returns the signed bytes. The signing gate then
+re-validates the evidence offline — exact layout, caller/service/policy
+binding, this revision and run, unsigned artifact id/digest, publisher
+subject/EKU/timestamp roots, PE machine type — and binds each preserved
+original to the native-tested bytes recorded in the component provenance
+before substituting the signed bytes into both distributions. Windows
+signatures are recorded in `provenance.json` under `windows_signing`; they are
+not Apple-notarized, and any Apple tickets the notary happens to emit for them
+are recorded but never required. Run the `Windows signing canary` workflow to
+exercise the central signing path without a full release. Releases therefore
+dispatch from `refs/heads/main` only.
 
 Stapling retries only exit 68 accompanied by a transient `NSURLErrorDomain`
 code: timeout (-1001), host lookup/connectivity (-1003/-1004/-1006), connection

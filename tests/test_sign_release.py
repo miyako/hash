@@ -27,6 +27,15 @@ REVISION = "b" * 40
 SUBMISSION = "12345678-1234-1234-1234-123456789abc"
 CDHASHES = {"arm64": "1" * 40, "x86_64": "2" * 40, "dylib": "3" * 40,
             "hash.dmg": "4" * 40, "hash-cli-macOS.dmg": "5" * 40}
+
+
+def pe_image(machine):
+    """Minimal PE32+ image with the given machine type (amd64/arm64)."""
+    header = bytearray(64)
+    header[0:2] = b"MZ"
+    header[0x3C:0x40] = (64).to_bytes(4, "little")
+    return bytes(header) + (b"PE\0\0" + machine.to_bytes(2, "little")
+                            + b"\x00" * 18 + (0x20B).to_bytes(2, "little"))
 SECRETS = dict(zip(SIGN.SECRET_NAMES, (
     base64.b64encode(b"dummy P12 fixture").decode(), "certificate-password",
     "keychain-password", "notary@example.invalid", "app-specific-password", TEAM,
@@ -49,8 +58,8 @@ class SigningTests(unittest.TestCase):
         for path, content in (
             (SIGN.CLI, bytes.fromhex("cafebabe") + b"universal CLI"),
             (SIGN.DYLIB, bytes.fromhex("cffaedfe") + b"4D arm64 dylib"),
-            ("Resources/bin/Windows/hash.exe", b"MZwindows"),
-            ("Resources/bin/WindowsARM/hash.exe", b"MZwindows-arm"),
+            ("Resources/bin/Windows/hash.exe", pe_image(0x8664)),
+            ("Resources/bin/WindowsARM/hash.exe", pe_image(0xAA64)),
             ("hash.4DZ", b"PKcompiled-project"),
             ("LICENSE", b"license"),
         ):
@@ -1092,6 +1101,214 @@ class SigningTests(unittest.TestCase):
                 SIGN.sign_release(self.source, self.output, SECRETS, 60)
         self.assertFalse((self.output / "provenance.json").exists())
 
+    def windows_evidence(self, *, commit=REVISION, run_id="777", run_attempt="1",
+                         unsigned_id="9001", unsigned_digest=None,
+                         subject=SIGN.PUBLISHER_SUBJECT, original_delta=b"", mutate=None):
+        root = self.root / "windows-signed"
+        shutil.rmtree(root, ignore_errors=True)
+        (root / "original").mkdir(parents=True)
+        (root / "signed").mkdir(parents=True)
+        originals = {"hash-amd64.exe": pe_image(0x8664),
+                     "hash-arm64.exe": pe_image(0xAA64)}
+        files = []
+        for name, original in originals.items():
+            original += original_delta
+            signed = original + b"-authenticode"
+            (root / "original" / name).write_bytes(original)
+            (root / "signed" / name).write_bytes(signed)
+            files.append({
+                "path": name,
+                "original_sha256": SIGN.hashlib.sha256(original).hexdigest(),
+                "signed_sha256": SIGN.hashlib.sha256(signed).hexdigest(),
+                "signature": {"valid": True, "timestamped": True, "subject": subject,
+                              "profile_eku": SIGN.PROFILE_EKU,
+                              "signer_root_sha256": SIGN.PUBLISHER_ROOT_SHA256,
+                              "timestamp_root_sha256": SIGN.PUBLISHER_ROOT_SHA256},
+            })
+        digest = unsigned_digest or SIGN.hashlib.sha256(b"unsigned archive").hexdigest()
+        evidence = {
+            "schema_version": 1,
+            "source": {
+                "repository": SIGN.REPOSITORY, "repository_id": SIGN.REPOSITORY_ID,
+                "owner_id": SIGN.OWNER_ID, "workflow_ref": SIGN.CALLER_WORKFLOW,
+                "service_workflow_ref": SIGN.CENTRAL_SIGNING,
+                "ref": "refs/heads/main", "event": "workflow_dispatch",
+                "commit": commit, "run_id": run_id, "run_attempt": run_attempt,
+                "artifact_id": unsigned_id, "artifact_sha256": digest,
+                "policy_ref": SIGN.CENTRAL_POLICY_REF, "policy_sha": "a" * 40,
+            },
+            "files": files,
+        }
+        if mutate is not None:
+            mutate(evidence, root)
+        SIGN.write_json(root / "evidence.json", evidence)
+        windows = {"evidence": root, "unsigned_artifact_id": unsigned_id,
+                   "unsigned_artifact_digest": digest}
+        return root, windows
+
+    def sign_windows(self, **kwargs):
+        root, windows = self.windows_evidence(**kwargs)
+        with patch.object(SIGN.os, "open", wraps=os.open) as open_file:
+            with patch.object(SIGN.subprocess, "run", side_effect=self.fake_run):
+                result = SIGN.sign_release(self.source, self.output, SECRETS, 60, windows)
+            self.assertTrue(any(str(call.args[0]).endswith("identity.p12")
+                                and call.args[2] == 0o600 for call in open_file.call_args_list))
+            return result, root
+
+    def test_windows_evidence_signs_helpers_and_records_central_binding(self):
+        pre_sign = dict(self.provenance["component_files"])
+        manifest, root = self.sign_windows()
+        signed_digests = {
+            f"Resources/{resource}": SIGN.hashlib.sha256(
+                (root / "signed" / name).read_bytes()).hexdigest()
+            for name, resource in SIGN.WINDOWS.items()}
+        self.assertEqual(manifest["component_files"]["Resources/bin/Windows/hash.exe"],
+                         signed_digests["Resources/bin/Windows/hash.exe"])
+        self.assertEqual(manifest["component_files"]["Resources/bin/WindowsARM/hash.exe"],
+                         signed_digests["Resources/bin/WindowsARM/hash.exe"])
+        self.assertNotEqual(manifest["component_files"]["Resources/bin/Windows/hash.exe"],
+                            pre_sign["Resources/bin/Windows/hash.exe"])
+        self.assertNotEqual(manifest["component_files"]["Resources/bin/WindowsARM/hash.exe"],
+                            pre_sign["Resources/bin/WindowsARM/hash.exe"])
+        with zipfile.ZipFile(self.output / "hash.zip") as archive:
+            for name, resource in SIGN.WINDOWS.items():
+                self.assertEqual(SIGN.hashlib.sha256(
+                    archive.read(f"hash.4dbase/Resources/{resource}")).hexdigest(),
+                    signed_digests[f"Resources/{resource}"])
+        windows = manifest["windows_signing"]
+        self.assertEqual(windows["central_workflow_ref"], SIGN.CENTRAL_SIGNING)
+        self.assertEqual(windows["unsigned_artifact"], {
+            "id": "9001", "sha256": SIGN.hashlib.sha256(b"unsigned archive").hexdigest()})
+        self.assertEqual(windows["evidence_sha256"], SIGN.sha256(root / "evidence.json"))
+        self.assertEqual(set(windows["files"]), {"bin/Windows/hash.exe", "bin/WindowsARM/hash.exe"})
+        self.assertTrue(all(record["subject"] == SIGN.PUBLISHER_SUBJECT
+                            for record in windows["files"].values()))
+        self.assertNotIn("windows_tickets", manifest["notarization"]["hash.zip"])
+        self.assertEqual(len(manifest["notarization"]["hash.zip"]["ticket_contents"]), 3)
+        self.assertIn("central service", manifest["coverage"]["windows_authenticode"])
+        for path, digest in manifest["distribution_sha256"].items():
+            self.assertEqual(digest, SIGN.sha256(self.output / path))
+        self.assertFalse(self.private.exists())
+
+    def test_windows_notary_tickets_for_the_helpers_are_recorded_not_required(self):
+        original = self.fake_run
+
+        def with_windows_tickets(command, **kwargs):
+            result = original(command, **kwargs)
+            if (command[0] == "/usr/bin/xcrun" and command[1:3] == ["notarytool", "log"]
+                    and self.notary_status == "Accepted"):
+                log = json.loads(result.stdout)
+                if log["archiveFilename"] in {"hash.zip", "hash.dmg"}:
+                    for resource in SIGN.WINDOWS.values():
+                        log["ticketContents"].append({
+                            "path": f"{log['archiveFilename']}/hash.4dbase/Resources/{resource}",
+                            "arch": None, "digestAlgorithm": "SHA-256", "cdhash": None})
+                result = subprocess.CompletedProcess(command, 0,
+                                                     json.dumps(log), result.stderr)
+            return result
+
+        with patch.object(SIGN.subprocess, "run", side_effect=with_windows_tickets):
+            root, windows = self.windows_evidence()
+            with patch.object(SIGN.os, "open", wraps=os.open):
+                manifest = SIGN.sign_release(self.source, self.output, SECRETS, 60, windows)
+        for name in ("hash.zip", "hash.dmg"):
+            self.assertEqual(manifest["notarization"][name]["windows_tickets"],
+                             [{"path": f"{name}/hash.4dbase/Resources/{resource}", "cdhash": ""}
+                              for resource in SIGN.WINDOWS.values()])
+        for name in ("hash-cli-macOS.zip", "hash-cli-macOS.dmg"):
+            self.assertNotIn("windows_tickets", manifest["notarization"][name])
+
+    def test_windows_notary_tickets_with_hash_or_wrong_arch_are_rejected(self):
+        original = self.fake_run
+
+        def with_bad_tickets(command, **kwargs):
+            result = original(command, **kwargs)
+            if (command[0] == "/usr/bin/xcrun" and command[1:3] == ["notarytool", "log"]
+                    and self.notary_status == "Accepted"):
+                log = json.loads(result.stdout)
+                if log["archiveFilename"] == "hash.zip":
+                    log["ticketContents"].append({
+                        "path": "hash.zip/hash.4dbase/Resources/bin/Windows/hash.exe",
+                        "arch": "arm64", "digestAlgorithm": "SHA-256", "cdhash": "1" * 40})
+                    result = subprocess.CompletedProcess(command, 0, json.dumps(log),
+                                                         result.stderr)
+            return result
+
+        with patch.object(SIGN.subprocess, "run", side_effect=with_bad_tickets):
+            root, windows = self.windows_evidence()
+            with patch.object(SIGN.os, "open", wraps=os.open):
+                with self.assertRaises(SIGN.GateError):
+                    SIGN.sign_release(self.source, self.output, SECRETS, 60, windows)
+
+    def test_windows_evidence_rejections(self):
+        def wrong_commit(evidence, root):
+            evidence["source"]["commit"] = "c" * 40
+
+        def wrong_unsigned_digest(evidence, root):
+            evidence["source"]["artifact_sha256"] = "0" * 64
+
+        def wrong_artifact_id(evidence, root):
+            evidence["source"]["artifact_id"] = "42"
+
+        def wrong_service(evidence, root):
+            evidence["source"]["service_workflow_ref"] = (
+                "miyako/4d-windows-signing/.github/workflows/sign-windows.yml@" + "f" * 40)
+
+        def wrong_subject(evidence, root):
+            for item in evidence["files"]:
+                item["signature"]["subject"] = "CN=Someone Else"
+
+        def unsigned_signature(evidence, root):
+            evidence["files"][0]["signature"]["valid"] = False
+
+        def wrong_root(evidence, root):
+            evidence["files"][1]["signature"]["timestamp_root_sha256"] = "b" * 64
+
+        def swapped_original(evidence, root):
+            (root / "original" / "hash-amd64.exe").write_bytes(pe_image(0x8664) + b"-tampered")
+
+        def wrong_machine(evidence, root):
+            (root / "signed" / "hash-arm64.exe").write_bytes(pe_image(0x8664) + b"-authenticode")
+
+        def extra_file(evidence, root):
+            (root / "signed" / "extra.exe").write_bytes(b"unexpected")
+
+        def missing_file(evidence, root):
+            (root / "signed" / "hash-arm64.exe").unlink()
+
+        def wrong_file_set(evidence, root):
+            evidence["files"][0]["path"] = "other.exe"
+
+        for mutate in (wrong_commit, wrong_unsigned_digest, wrong_artifact_id, wrong_service,
+                       wrong_subject, unsigned_signature, wrong_root, swapped_original,
+                       wrong_machine, extra_file, missing_file, wrong_file_set):
+            with self.subTest(case=mutate.__name__):
+                self.setUp()
+                with self.assertRaises(SIGN.GateError):
+                    self.sign_windows(mutate=mutate)
+
+    def test_windows_evidence_binds_this_run_when_github_env_is_present(self):
+        environment = patch.dict(os.environ, {"GITHUB_RUN_ID": "777", "GITHUB_RUN_ATTEMPT": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.sign_windows()
+
+        shutil.rmtree(self.output, ignore_errors=True)
+        environment = patch.dict(os.environ, {"GITHUB_RUN_ID": "778", "GITHUB_RUN_ATTEMPT": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        with self.assertRaises(SIGN.GateError):
+            self.sign_windows()
+
+    def test_without_windows_evidence_helpers_remain_byte_identical(self):
+        pre_sign = dict(self.provenance["component_files"])
+        manifest = self.sign()
+        self.assertNotIn("windows_signing", manifest)
+        for resource in SIGN.WINDOWS.values():
+            self.assertEqual(manifest["component_files"][f"Resources/{resource}"],
+                             pre_sign[f"Resources/{resource}"])
+        self.assertIn("No Windows Authenticode evidence", manifest["coverage"]["windows_authenticode"])
+
     def test_signing_cannot_change_unrelated_component_bytes(self):
         original = self.fake_run
 
@@ -1102,7 +1319,7 @@ class SigningTests(unittest.TestCase):
             return result
 
         with patch.object(SIGN.subprocess, "run", side_effect=mutate):
-            with self.assertRaisesRegex(SIGN.GateError, "exactly the two"):
+            with self.assertRaisesRegex(SIGN.GateError, "exactly the expected code objects"):
                 SIGN.sign_release(self.source, self.output, SECRETS, 60)
 
 
