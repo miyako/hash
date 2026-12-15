@@ -186,11 +186,25 @@ class PreparationTests(unittest.TestCase):
                 patch.object(PUBLISH, "GitHub") as client, patch("sys.argv", arguments):
             PREPARE.main()
             client.return_value.request.assert_not_called()
-        for event, publish in (("workflow_dispatch", []), ("pull_request", ["--publish"])):
+        for event, publish in (("workflow_dispatch", []), ("pull_request", ["--publish"]),
+                               ("push", ["--publish"])):
             with patch.dict(os.environ, dict(env, GITHUB_EVENT_NAME=event), clear=True), \
                     patch("sys.argv", arguments + publish):
-                with self.assertRaisesRegex(RuntimeError, "read-only PR"):
+                with self.assertRaisesRegex(RuntimeError, "read-only push or PR"):
                     PREPARE.main()
+
+    def test_push_handoff_validation_never_calls_release_apis(self):
+        # ci.yml runs the same read-only preparation on every push.
+        env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "miyako/hash",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "1234",
+               "GITHUB_OUTPUT": str(self.root / "build/output"),
+               "GITHUB_STEP_SUMMARY": str(self.root / "build/summary")}
+        arguments = ["prepare-release.py", "--base", self.base, "--increment", "patch",
+                     "--validate-preparation"]
+        with patch.dict(os.environ, env, clear=True), patch.object(PREPARE, "ROOT", self.root), \
+                patch.object(PUBLISH, "GitHub") as client, patch("sys.argv", arguments):
+            PREPARE.main()
+            client.return_value.request.assert_not_called()
 
 
 class WorkflowSourceTests(unittest.TestCase):

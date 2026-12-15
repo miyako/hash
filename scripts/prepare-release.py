@@ -71,12 +71,14 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--validate-preparation", action="store_true",
-                        help="read-only PR exercise of the same bundle handoff; no release APIs")
+                        help="read-only CI (push or PR) exercise of the same bundle handoff; no release APIs")
     args = parser.parse_args()
     if args.validate_preparation:
-        if (args.publish or os.environ.get("GITHUB_EVENT_NAME") != "pull_request"
+        # ci.yml runs on every push and PR; both are read-only exercises.
+        if (args.publish or os.environ.get("GITHUB_EVENT_NAME") not in {"pull_request", "push"}
                 or os.environ.get("GITHUB_REPOSITORY") != publisher.REPOSITORY):
-            raise RuntimeError("Preparation validation requires a read-only PR, never publication")
+            raise RuntimeError(
+                "Preparation validation requires a read-only push or PR, never publication")
     else:
         publisher.require_context(args.publish)
         if not os.environ.get("GITHUB_REF", "").startswith("refs/heads/"):
