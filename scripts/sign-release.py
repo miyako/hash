@@ -278,9 +278,14 @@ def normalize_digest(value):
     return match.group(1).lower()
 
 
-def validate_windows_evidence(evidence_directory, component, revision,
+def validate_windows_evidence(evidence_directory, component, signing_commit,
                               unsigned_artifact_id, unsigned_artifact_digest):
-    """Re-validate the central Authenticode evidence against this exact release."""
+    """Re-validate the central Authenticode evidence against this exact release.
+
+    The central service records the caller run's commit (GITHUB_SHA): the base
+    the same-run release commit was prepared from, never the prepared commit
+    itself. signing_commit is that base, as resolved by sign_release.
+    """
     root = Path(evidence_directory)
     if root.is_symlink() or not root.is_dir():
         raise GateError("Windows evidence directory is missing")
@@ -315,8 +320,10 @@ def validate_windows_evidence(evidence_directory, component, revision,
             raise GateError(f"Central Windows evidence field {field!r} does not match this release")
     if not re.fullmatch(r"[0-9a-f]{40}", str(source.get("policy_sha", ""))):
         raise GateError("Central Windows evidence lacks a policy revision")
-    if source.get("commit") != revision:
+    if source.get("commit") != signing_commit:
         raise GateError("Central Windows evidence does not bind this source revision")
+    if os.environ.get("GITHUB_SHA", signing_commit) != signing_commit:
+        raise GateError("Central Windows evidence commit is not this run's commit")
     if os.environ.get("GITHUB_WORKFLOW_REF", CALLER_WORKFLOW) != CALLER_WORKFLOW:
         raise GateError("Windows evidence may only be consumed from the allowlisted release workflow")
     for field, env_name in (("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
@@ -759,8 +766,15 @@ def sign_release(source, output, secrets, notary_timeout, windows=None):
         shutil.copyfile(native_proof_path, output / "pre-sign-native-verification.json")
         windows_signing = None
         if windows is not None:
+            # The release commit is prepared in-run as exactly one commit on top
+            # of the dispatched commit; the central evidence binds that parent.
+            parents, _ = runner.run("resolve windows signing base", [
+                "git", "-C", ROOT, "rev-list", "--parents", "-n", "1", revision.strip()])
+            parents = parents.split()
+            if len(parents) != 2 or parents[0] != revision.strip():
+                raise GateError("Release commit must have exactly one parent (the signed base)")
             windows_signing = validate_windows_evidence(
-                windows["evidence"], component, revision.strip(),
+                windows["evidence"], component, parents[1],
                 windows["unsigned_artifact_id"], windows["unsigned_artifact_digest"])
             for name, resource in WINDOWS.items():
                 shutil.copyfile(windows["evidence"] / "signed" / name,

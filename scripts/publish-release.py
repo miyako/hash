@@ -224,8 +224,10 @@ def publish(api, tag, revision, assets, run_id, attempt, persist=None):
         f"Verification/signing run: {run_url}\n\n"
         "Install `hash.zip` as the normal 4D dependency component. Standalone CLI "
         "ZIP/DMG assets are part of this same release. Both DMGs carry stapled "
-        "offline notarization tickets; ZIPs use online ticket lookup. Windows "
-        "helpers are not Apple-signed. See `SHA256SUMS` for final-byte hashes and "
+        "offline notarization tickets; ZIPs use online ticket lookup. The bundled "
+        "Windows helpers (x64 and ARM64) are Authenticode-signed and timestamped "
+        "by the central 4d-windows-signing service (see `windows_signing` in "
+        "`provenance.json`). See `SHA256SUMS` for final-byte hashes and "
         "`provenance.json` plus the accompanying native, 4D, signing and "
         "notarization evidence. Exact 4D 20.7 execution remains unverified.\n"
     )

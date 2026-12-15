@@ -24,6 +24,7 @@ TEAM = "ABCD123456"
 IDENTITY = f"Developer ID Application: Example Developer ({TEAM})"
 FINGERPRINT = "A" * 40
 REVISION = "b" * 40
+BASE = "d" * 40
 SUBMISSION = "12345678-1234-1234-1234-123456789abc"
 CDHASHES = {"arm64": "1" * 40, "x86_64": "2" * 40, "dylib": "3" * 40,
             "hash.dmg": "4" * 40, "hash-cli-macOS.dmg": "5" * 40}
@@ -57,7 +58,7 @@ class SigningTests(unittest.TestCase):
         # identity (caller workflow, run id/attempt) must not leak into these
         # tests; test_windows_evidence_binds_this_run_when_github_env_is_present
         # re-adds each variable explicitly.
-        for name in ("GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+        for name in ("GITHUB_WORKFLOW_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
             if name in os.environ:
                 value = os.environ.pop(name)
                 self.addCleanup(os.environ.__setitem__, name, value)
@@ -118,7 +119,8 @@ class SigningTests(unittest.TestCase):
         if self.fail_operation and self.fail_operation(command):
             return subprocess.CompletedProcess(command, 1, "", SECRETS["NOTARYTOOL_PASSWORD"])
         if command[0] == "git":
-            stdout = REVISION + "\n"
+            stdout = (f"{REVISION} {BASE}\n" if "rev-list" in command
+                      else REVISION + "\n")
         elif command[0] == "/usr/bin/security":
             if command[1] == "create-keychain":
                 Path(command[-1]).write_bytes(b"dummy keychain")
@@ -1109,7 +1111,7 @@ class SigningTests(unittest.TestCase):
                 SIGN.sign_release(self.source, self.output, SECRETS, 60)
         self.assertFalse((self.output / "provenance.json").exists())
 
-    def windows_evidence(self, *, commit=REVISION, run_id="777", run_attempt="1",
+    def windows_evidence(self, *, commit=BASE, run_id="777", run_attempt="1",
                          unsigned_id="9001", unsigned_digest=None,
                          subject=SIGN.PUBLISHER_SUBJECT, original_delta=b"", mutate=None):
         root = self.root / "windows-signed"
@@ -1303,6 +1305,25 @@ class SigningTests(unittest.TestCase):
 
         shutil.rmtree(self.output, ignore_errors=True)
         environment = patch.dict(os.environ, {"GITHUB_RUN_ID": "778", "GITHUB_RUN_ATTEMPT": "1"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        with self.assertRaises(SIGN.GateError):
+            self.sign_windows()
+
+    def test_windows_evidence_binds_the_dispatched_base_not_the_prepared_commit(self):
+        # The central service records the caller's GITHUB_SHA, which is the
+        # parent of the same-run prepared release commit (run 49423851013).
+        with self.assertRaises(SIGN.GateError):
+            self.sign_windows(commit=REVISION)
+
+        self.setUp()
+        environment = patch.dict(os.environ, {"GITHUB_SHA": BASE})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.sign_windows()
+
+        self.setUp()
+        environment = patch.dict(os.environ, {"GITHUB_SHA": "e" * 40})
         environment.start()
         self.addCleanup(environment.stop)
         with self.assertRaises(SIGN.GateError):
