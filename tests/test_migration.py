@@ -15,10 +15,10 @@ SPEC.loader.exec_module(PREPARE)
 class MigrationContractTests(unittest.TestCase):
     def test_plist_is_authoritative_and_synchronized(self):
         info = plistlib.loads((ROOT / "Info.plist").read_bytes())
-        self.assertEqual(info["CFBundleShortVersionString"], "21.0.0")
-        self.assertEqual(info["CFBundleVersion"], "21.0.0")
-        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], "21.0.0")
-        self.assertEqual(PREPARE.read_version(ROOT), "21.0.0")
+        version = info["CFBundleShortVersionString"]
+        self.assertEqual(info["CFBundleVersion"], version)
+        self.assertEqual(json.loads((ROOT / "package.json").read_text())["version"], version)
+        self.assertEqual(PREPARE.read_version(ROOT), version)
         self.assertEqual(PREPARE.bump("21.0.0", "patch"), "21.0.1")
 
     def test_release_has_no_candidate_publish_input(self):
