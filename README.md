@@ -37,9 +37,11 @@ callers must prevent concurrent changes when a stable-file guarantee is required
 
 ## Installation
 
-Manual releases offer a **patch / minor / major** selector and prepare the version
-automatically from `package.json`; leave `publish` off for a candidate without
-remote version changes. See [the release interface](docs/BUILD.md#manual-release-interface).
+The single **Build & Release** dispatch offers a **patch / minor / major**
+selector (default `patch`) and prepares the version automatically from the root
+`Info.plist`, synchronized with `package.json`. There is no candidate-only or
+separate publish choice; publication follows all gates. See
+[the release interface](docs/BUILD.md#manual-release-interface).
 A release must pass the native and 4D
 gates described in [BUILD.md](docs/BUILD.md) before publication. Do not treat a
 source tag or an archive's existence as proof of a released, verified component.
@@ -47,8 +49,9 @@ Release publication additionally requires Developer ID signatures and accepted
 notarization covering both the compiled component library and embedded CLI.
 
 For manual installation, extract `hash.zip` and place `hash.4dbase` in the host
-project's `Components/` directory. It contains `hash.4DZ`, `Libraries/`, and
-`Resources/` together; do not install the `.4DZ` alone. For the 4D dependency
+project's `Components/` directory. Its `Contents/` directory contains
+`hash.4DZ`, `Libraries/`, `Resources/`, and `Info.plist` together; do not install
+the `.4DZ` alone. For the 4D dependency
 manager, pin repository `miyako/hash` to the exact published release tag in
 `Project/Sources/dependencies.json`; do not use a moving `latest` tag.
 `hash.zip` is the dependency-manager asset. Standalone CLI ZIP/DMG assets are
@@ -65,9 +68,9 @@ artifacts rather than being inferred from this declaration.
 
 | Resource | Target |
 |---|---|
-| `Resources/bin/macOS/hash` | Universal macOS ARM64 + x86-64 |
-| `Resources/bin/Windows/hash.exe` | Windows x64 |
-| `Resources/bin/WindowsARM/hash.exe` | Windows ARM64 |
+| `Contents/Resources/bin/macOS/hash` | Universal macOS ARM64 + x86-64 |
+| `Contents/Resources/bin/Windows/hash.exe` | Windows x64 |
+| `Contents/Resources/bin/WindowsARM/hash.exe` | Windows ARM64 |
 
 The macOS helper requires **macOS 12 Monterey or newer** (Go 1.25 minimum;
 both Mach-O slices declare minimum OS 12.0).

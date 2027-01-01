@@ -108,7 +108,9 @@ def test_source(engine, source):
 
 def package(source, destination):
     destination.mkdir(parents=True, exist_ok=False)
-    archive = destination / "hash.4DZ"
+    contents = destination / "Contents"
+    contents.mkdir()
+    archive = contents / "hash.4DZ"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(source / "Project", "Project/")
         for path in sorted((source / "Project").rglob("*")):
@@ -116,11 +118,12 @@ def package(source, destination):
             if not any(p in {"Classes", "Methods", "Trash"} for p in relative.parts):
                 if path.suffix not in {".log", ".jsonl"}:
                     z.write(path, relative.as_posix())
-    shutil.copytree(source / "Resources", destination / "Resources")
+    shutil.copytree(source / "Resources", contents / "Resources")
     libraries = source / "Libraries"
     if libraries.exists():
-        shutil.copytree(libraries, destination / "Libraries")
-    shutil.copy2(ROOT / "LICENSE", destination / "LICENSE")
+        shutil.copytree(libraries, contents / "Libraries")
+    shutil.copy2(ROOT / "LICENSE", contents / "LICENSE")
+    shutil.copy2(ROOT / "Info.plist", contents / "Info.plist")
     return archive
 
 
@@ -138,7 +141,7 @@ def test_installed(engine, component):
     methods = project.parent / "Sources/Methods"
     methods.mkdir(parents=True)
     shutil.copy2(ROOT / "tests/host/test_installed.4dm", methods / "test_installed.4dm")
-    compile_project(engine, project, "installed-host", [installed / "hash.4DZ"])
+    compile_project(engine, project, "installed-host", [installed / "Contents/hash.4DZ"])
     # 4D's clang invocation cannot compile paths containing literal quotes.
     # Move the compiled host afterward to verify hostile runtime resource paths.
     staging.rename(host)
@@ -149,7 +152,7 @@ def test_installed(engine, component):
     report.unlink(missing_ok=True)
     run_engine(engine, project, "test_installed",
                {"report": str(report), "cases": cases,
-                "expectedExecutable": str(installed / "Resources/bin/macOS/hash")})
+                "expectedExecutable": str(installed / "Contents/Resources/bin/macOS/hash")})
     result = json.loads(report.read_text())
     (BUILD / "installed-results.json").write_text(json.dumps(result, indent=2) + "\n")
     if result.get("success") is not True:

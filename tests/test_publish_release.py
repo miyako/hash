@@ -355,6 +355,7 @@ class PublicationTests(unittest.TestCase):
 class IdentityAndTransportTests(unittest.TestCase):
     def version_fixture(self, root):
         (root / "package.json").write_text(json.dumps({"version": VERSION}))
+        (root / "Info.plist").write_bytes(f"<plist><dict><key>CFBundleShortVersionString</key><string>{VERSION}</string><key>CFBundleVersion</key><string>{VERSION}</string><key>CFBundleName</key><string>hash</string><key>CFBundleDisplayName</key><string>hash</string></dict></plist>".encode())
         (root / "scripts").mkdir()
         (root / "scripts/build-native.py").write_text(f'VERSION = "{VERSION}"\n')
         (root / "cli").mkdir()
@@ -462,12 +463,13 @@ class IdentityAndTransportTests(unittest.TestCase):
 
 
 class WorkflowGates(unittest.TestCase):
-    def test_publication_is_manual_opt_in_read_only_until_all_gates_pass(self):
+    def test_single_dispatch_publishes_only_after_all_gates_pass(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("push:", workflow)
-        self.assertIn("default: false", workflow)
+        self.assertIn("default: patch", workflow)
+        self.assertNotIn("inputs.publish", workflow)
         self.assertIn("group: signed-release\n  cancel-in-progress: false", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertEqual(workflow.count("contents: write"), 1)
@@ -477,7 +479,7 @@ class WorkflowGates(unittest.TestCase):
         self.assertIn("github.event_name == 'workflow_dispatch'", publish)
         self.assertIn("github.repository == 'miyako/hash'", publish)
         self.assertIn("github.ref == 'refs/heads/main'", publish)
-        self.assertIn("inputs.publish", publish)
+        self.assertNotIn("inputs.publish", publish)
         self.assertIn("needs: [preflight, verify, sign]", publish)
         self.assertNotIn("always()", publish)
         self.assertNotIn("continue-on-error", workflow)

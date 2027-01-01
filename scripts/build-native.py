@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path, PurePath
 import platform
+import plistlib
 import subprocess
 import sys
 import time
@@ -23,7 +24,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 RESOURCES = ROOT / "hash" / "Resources"
 GO_VERSION = "go1.25.1"
-VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+VERSION = plistlib.loads((ROOT / "Info.plist").read_bytes())["CFBundleShortVersionString"]
+if json.loads((ROOT / "package.json").read_text())["version"] != VERSION:
+    raise RuntimeError("package.json and Info.plist versions must match")
 BUILD_FLAGS = ["-trimpath", "-buildvcs=false", "-mod=readonly", "-ldflags=-s -w -buildid="]
 BUILD_ENV = {
     "GOTOOLCHAIN": "local",
@@ -76,6 +79,7 @@ def source_inventory():
         ROOT / "version.go",
         ROOT / "version_test.go",
         ROOT / "package.json",
+        ROOT / "Info.plist",
         ROOT / "LICENSE",
         ROOT / "scripts" / "build-native.py",
         ROOT / ".github" / "workflows" / "verify.yml",

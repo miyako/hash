@@ -21,18 +21,20 @@ class ReleaseGates(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.component = self.root / "hash.4dbase"
-        (self.component / "Resources").mkdir(parents=True)
-        self.native = self.component / "Resources/native-provenance.json"
+        (self.component / "Contents/Resources").mkdir(parents=True)
+        self.native = self.component / "Contents/Resources/native-provenance.json"
         artifacts = {}
         for path in ("bin/macOS/hash", "bin/Windows/hash.exe", "bin/WindowsARM/hash.exe"):
-            binary = self.component / "Resources" / path
+            binary = self.component / "Contents/Resources" / path
             binary.parent.mkdir(parents=True, exist_ok=True)
             binary.write_bytes(path.encode())
             artifacts[path] = {"sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
         self.native.write_text(json.dumps({"source_revision": "a" * 40,
                                           "source_input_status": [], "artifacts": artifacts}))
-        (self.component / "hash.4DZ").write_bytes(b"fixture")
+        (self.component / "Contents/hash.4DZ").write_bytes(b"fixture")
+        (self.component / "Contents/Info.plist").write_bytes(b"plist")
         (self.root / "package.json").write_text(json.dumps({"version": "20.0.1"}))
+        (self.root / "Info.plist").write_bytes(b"<plist><dict><key>CFBundleShortVersionString</key><string>20.0.1</string><key>CFBundleVersion</key><string>20.0.1</string></dict></plist>")
         self.verification = self.root / "verification.json"
         self.data = {"sourceRevision": "a" * 40, "sourceDirty": False,
                      "installed": {"success": True}, "componentFiles": {
@@ -58,7 +60,9 @@ class ReleaseGates(unittest.TestCase):
         self.package()
         archive = self.root / "release/hash.zip"
         with zipfile.ZipFile(archive) as z:
-            self.assertIn("hash.4dbase/hash.4DZ", z.namelist())
+            self.assertIn("hash.4dbase/Contents/hash.4DZ", z.namelist())
+            self.assertIn("hash.4dbase/Contents/Info.plist", z.namelist())
+            self.assertNotIn("hash.4dbase/hash.4DZ", z.namelist())
             self.assertTrue(all("\\" not in name for name in z.namelist()))
         manifest = json.loads((self.root / "release/provenance.json").read_text())
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), manifest["archive_sha256"])
@@ -88,7 +92,7 @@ class ReleaseGates(unittest.TestCase):
             self.package()
 
     def test_rejects_changed_component_bytes(self):
-        (self.component / "hash.4DZ").write_bytes(b"changed")
+        (self.component / "Contents/hash.4DZ").write_bytes(b"changed")
         with self.assertRaisesRegex(RuntimeError, "bytes changed"):
             self.package()
 
@@ -98,7 +102,7 @@ class ReleaseGates(unittest.TestCase):
             self.package()
 
     def test_rejects_corrupted_native_artifact(self):
-        (self.component / "Resources/bin/Windows/hash.exe").write_bytes(b"corrupted")
+        (self.component / "Contents/Resources/bin/Windows/hash.exe").write_bytes(b"corrupted")
         with self.assertRaisesRegex(RuntimeError, "Native artifact checksum mismatch"):
             self.package()
 

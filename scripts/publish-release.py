@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 from urllib.parse import quote
@@ -69,6 +70,15 @@ def release_identity(root, version, revision):
         raise RuntimeError("Version must be a numeric major.minor.patch without a tag prefix")
     if json.loads((root / "package.json").read_text())["version"] != version:
         raise RuntimeError("Requested version differs from committed package.json")
+    info_path = root / "Info.plist"
+    if not info_path.is_file() or info_path.is_symlink():
+        raise RuntimeError("Release requires a regular root Info.plist")
+    info = plistlib.loads(info_path.read_bytes())
+    if (info.get("CFBundleShortVersionString") != version
+            or info.get("CFBundleVersion") != version):
+        raise RuntimeError("Requested version differs from committed Info.plist")
+    if (info.get("CFBundleName") != "hash" or info.get("CFBundleDisplayName") != "hash"):
+        raise RuntimeError("Info.plist bundle identity must be hash")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise RuntimeError("Release source must be a full immutable commit SHA")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -195,8 +205,8 @@ def persist_version(api, root, base, revision):
         ["git", "rev-list", "--parents", "-n", "1", revision], cwd=root, text=True).split()
     changed = subprocess.check_output(
         ["git", "diff", "--name-only", base, revision], cwd=root, text=True).splitlines()
-    if parents != [revision, base] or changed != ["package.json"]:
-        raise RuntimeError("Prepared commit must change only package.json directly on the dispatch base")
+    if parents != [revision, base] or changed != ["Info.plist", "package.json"]:
+        raise RuntimeError("Prepared commit must change only Info.plist and package.json directly on the dispatch base")
     remote = api.request("GET", f"repos/{REPOSITORY}/git/ref/heads/main")
     if remote["object"]["sha"] != base:
         raise RuntimeError("main moved during release; start a new dispatch, never rebase tested bytes")

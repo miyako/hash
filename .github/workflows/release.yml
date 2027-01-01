@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       increment:
-        description: 'Bump package.json from the selected branch (patch / minor / major)'
+        description: 'Bump Info.plist and package.json on main (patch / minor / major)'
         required: true
         default: patch
         type: choice
@@ -12,11 +12,6 @@ on:
           - patch
           - minor
           - major
-      publish:
-        description: 'Publish a NEW version from main after all gates (false = candidate only)'
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: read
@@ -48,13 +43,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INCREMENT: ${{ inputs.increment }}
-          PUBLISH_RELEASE: ${{ inputs.publish }}
         shell: bash
         run: |
           set -euo pipefail
-          args=(--increment "$INCREMENT" --base "$GITHUB_SHA")
-          if [[ "$PUBLISH_RELEASE" == true ]]; then args+=(--publish); fi
-          python3 scripts/prepare-release.py "${args[@]}"
+          python3 scripts/prepare-release.py --increment "$INCREMENT" --base "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: release-source
@@ -263,8 +255,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'miyako/hash' &&
-      github.ref == 'refs/heads/main' &&
-      inputs.publish
+      github.ref == 'refs/heads/main'
     needs: [preflight, verify, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15

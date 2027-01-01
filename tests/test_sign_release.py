@@ -67,19 +67,20 @@ class SigningTests(unittest.TestCase):
         for path, content in (
             (SIGN.CLI, bytes.fromhex("cafebabe") + b"universal CLI"),
             (SIGN.DYLIB, bytes.fromhex("cffaedfe") + b"4D arm64 dylib"),
-            ("Resources/bin/Windows/hash.exe", pe_image(0x8664)),
-            ("Resources/bin/WindowsARM/hash.exe", pe_image(0xAA64)),
-            ("hash.4DZ", b"PKcompiled-project"),
-            ("LICENSE", b"license"),
+            ("Contents/Resources/bin/Windows/hash.exe", pe_image(0x8664)),
+            ("Contents/Resources/bin/WindowsARM/hash.exe", pe_image(0xAA64)),
+            ("Contents/hash.4DZ", b"PKcompiled-project"),
+            ("Contents/LICENSE", b"license"),
+            ("Contents/Info.plist", b"plist"),
         ):
             target = self.component / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         (self.component / SIGN.CLI).chmod(0o755)
         native = {"source_revision": REVISION, "source_input_status": [],
-                  "artifacts": {p: {"sha256": SIGN.sha256(self.component / "Resources" / p)}
+                  "artifacts": {p: {"sha256": SIGN.sha256(self.component / SIGN.RESOURCES / p)}
                                 for p in SIGN.NATIVE}}
-        SIGN.write_json(self.component / "Resources/native-provenance.json", native)
+        SIGN.write_json(self.component / "Contents/Resources/native-provenance.json", native)
         self.source = self.root / "release"
         self.source.mkdir()
         self.output = self.root / "signed"
@@ -1169,22 +1170,22 @@ class SigningTests(unittest.TestCase):
         pre_sign = dict(self.provenance["component_files"])
         manifest, root = self.sign_windows()
         signed_digests = {
-            f"Resources/{resource}": SIGN.hashlib.sha256(
+            f"Contents/Resources/{resource}": SIGN.hashlib.sha256(
                 (root / "signed" / name).read_bytes()).hexdigest()
             for name, resource in SIGN.WINDOWS.items()}
-        self.assertEqual(manifest["component_files"]["Resources/bin/Windows/hash.exe"],
-                         signed_digests["Resources/bin/Windows/hash.exe"])
-        self.assertEqual(manifest["component_files"]["Resources/bin/WindowsARM/hash.exe"],
-                         signed_digests["Resources/bin/WindowsARM/hash.exe"])
-        self.assertNotEqual(manifest["component_files"]["Resources/bin/Windows/hash.exe"],
-                            pre_sign["Resources/bin/Windows/hash.exe"])
-        self.assertNotEqual(manifest["component_files"]["Resources/bin/WindowsARM/hash.exe"],
-                            pre_sign["Resources/bin/WindowsARM/hash.exe"])
+        self.assertEqual(manifest["component_files"]["Contents/Resources/bin/Windows/hash.exe"],
+                         signed_digests["Contents/Resources/bin/Windows/hash.exe"])
+        self.assertEqual(manifest["component_files"]["Contents/Resources/bin/WindowsARM/hash.exe"],
+                         signed_digests["Contents/Resources/bin/WindowsARM/hash.exe"])
+        self.assertNotEqual(manifest["component_files"]["Contents/Resources/bin/Windows/hash.exe"],
+                            pre_sign["Contents/Resources/bin/Windows/hash.exe"])
+        self.assertNotEqual(manifest["component_files"]["Contents/Resources/bin/WindowsARM/hash.exe"],
+                            pre_sign["Contents/Resources/bin/WindowsARM/hash.exe"])
         with zipfile.ZipFile(self.output / "hash.zip") as archive:
             for name, resource in SIGN.WINDOWS.items():
                 self.assertEqual(SIGN.hashlib.sha256(
-                    archive.read(f"hash.4dbase/Resources/{resource}")).hexdigest(),
-                    signed_digests[f"Resources/{resource}"])
+                    archive.read(f"hash.4dbase/Contents/Resources/{resource}")).hexdigest(),
+                    signed_digests[f"Contents/Resources/{resource}"])
         windows = manifest["windows_signing"]
         self.assertEqual(windows["central_workflow_ref"], SIGN.CENTRAL_SIGNING)
         self.assertEqual(windows["unsigned_artifact"], {
@@ -1211,7 +1212,7 @@ class SigningTests(unittest.TestCase):
                 if log["archiveFilename"] in {"hash.zip", "hash.dmg"}:
                     for resource in SIGN.WINDOWS.values():
                         log["ticketContents"].append({
-                            "path": f"{log['archiveFilename']}/hash.4dbase/Resources/{resource}",
+                            "path": f"{log['archiveFilename']}/hash.4dbase/Contents/Resources/{resource}",
                             "arch": None, "digestAlgorithm": "SHA-256", "cdhash": None})
                 result = subprocess.CompletedProcess(command, 0,
                                                      json.dumps(log), result.stderr)
@@ -1223,7 +1224,7 @@ class SigningTests(unittest.TestCase):
                 manifest = SIGN.sign_release(self.source, self.output, SECRETS, 60, windows)
         for name in ("hash.zip", "hash.dmg"):
             self.assertEqual(manifest["notarization"][name]["windows_tickets"],
-                             [{"path": f"{name}/hash.4dbase/Resources/{resource}", "cdhash": ""}
+                             [{"path": f"{name}/hash.4dbase/Contents/Resources/{resource}", "cdhash": ""}
                               for resource in SIGN.WINDOWS.values()])
         for name in ("hash-cli-macOS.zip", "hash-cli-macOS.dmg"):
             self.assertNotIn("windows_tickets", manifest["notarization"][name])
@@ -1238,7 +1239,7 @@ class SigningTests(unittest.TestCase):
                 log = json.loads(result.stdout)
                 if log["archiveFilename"] == "hash.zip":
                     log["ticketContents"].append({
-                        "path": "hash.zip/hash.4dbase/Resources/bin/Windows/hash.exe",
+                        "path": "hash.zip/hash.4dbase/Contents/Resources/bin/Windows/hash.exe",
                         "arch": "arm64", "digestAlgorithm": "SHA-256", "cdhash": "1" * 40})
                     result = subprocess.CompletedProcess(command, 0, json.dumps(log),
                                                          result.stderr)
@@ -1334,8 +1335,8 @@ class SigningTests(unittest.TestCase):
         manifest = self.sign()
         self.assertNotIn("windows_signing", manifest)
         for resource in SIGN.WINDOWS.values():
-            self.assertEqual(manifest["component_files"][f"Resources/{resource}"],
-                             pre_sign[f"Resources/{resource}"])
+            self.assertEqual(manifest["component_files"][f"Contents/Resources/{resource}"],
+                             pre_sign[f"Contents/Resources/{resource}"])
         self.assertIn("No Windows Authenticode evidence", manifest["coverage"]["windows_authenticode"])
 
     def test_signing_cannot_change_unrelated_component_bytes(self):

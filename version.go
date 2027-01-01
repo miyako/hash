@@ -1,25 +1,21 @@
-// Package hash exposes the version embedded from the authoritative package manifest.
+// Package hash exposes the version embedded from the authoritative root plist.
 package hash
 
 import (
 	_ "embed"
-	"encoding/json"
 	"regexp"
 )
 
-//go:embed package.json
+//go:embed Info.plist
 var manifest []byte
 
-// Version returns the package version compiled into this binary.
+var plistVersion = regexp.MustCompile(`(?s)<key>CFBundleShortVersionString</key>\s*<string>([0-9]+\.[0-9]+\.[0-9]+)</string>`)
+
+// Version returns the component version compiled into this binary.
 func Version() string {
-	var metadata struct {
-		Version string `json:"version"`
+	match := plistVersion.FindSubmatch(manifest)
+	if len(match) != 2 {
+		panic("Info.plist requires a numeric CFBundleShortVersionString")
 	}
-	if err := json.Unmarshal(manifest, &metadata); err != nil {
-		panic(err)
-	}
-	if !regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`).MatchString(metadata.Version) {
-		panic("package.json requires a numeric major.minor.patch version")
-	}
-	return metadata.Version
+	return string(match[1])
 }

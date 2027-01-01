@@ -20,7 +20,7 @@ python3 scripts/package-release.py
 
 See `python3 scripts/build-native.py --help` for native build controls. Builds
 record actual source inputs, toolchain, flags, targets, licenses, and executable
-checksums in `Resources/native-provenance.json`, including exact Go driver,
+checksums in `Contents/Resources/native-provenance.json`, including exact Go driver,
 compiler, linker, assembler, and VERSION-file checksums. A cross build does **not** prove
 native execution. The reusable `.github/workflows/verify.yml` retains native macOS Intel/ARM
 and Windows x64/ARM runner jobs; queued runners are not failed or passed tests.
@@ -44,7 +44,8 @@ Only tiny test fixtures use 4D `Generate digest` as an independent oracle.
 The `.4DZ` is a standard ZIP with an explicit `Project/` root, directory entries,
 `Sources/catalog.4DCatalog`, project/settings metadata, and compiled
 `DerivedData/CompiledCode`. Source classes and methods are excluded. Copy native
-`Libraries/` and `Resources/` adjacent to `hash.4DZ` within `hash.4dbase`.
+`Libraries/` and `Resources/` under `Contents/`, adjacent to `hash.4DZ`, and include
+`Contents/Info.plist`.
 
 ## Engines and evidence
 
@@ -90,8 +91,8 @@ verification, matching native source revision, and a clean source tree.
 Its native checksums describe bytes after local ad-hoc signing but before
 Developer ID signing. Keep these records separate from final distribution hashes.
 
-Run the manually dispatched **Build & Release** workflow (`release.yml`) from a
-reviewed branch. It prepares one immutable version commit, then calls the reusable native and component verification workflow in
+Run the manually dispatched **Build & Release** workflow (`release.yml`) from
+`main`. It prepares one immutable version commit, then calls the reusable native and component verification workflow in
 the same run, checks every native execution receipt against the bundled bytes,
 and requires diagnostic-free real compilation and installed execution. Only its
 trusted dispatch signing job receives these six repository secrets:
@@ -176,29 +177,29 @@ can legitimately produce different bytes.
 ### Manual release interface
 
 Choose `increment`: **patch** (default), **minor**, or **major**. No version typing
-or hand-editing of pins is needed. `package.json` is the authoritative numeric
-`major.minor.patch` source; the Go CLI embeds that manifest (including its help
-banner), and the native builder reads it directly. Minor resets patch; major
-resets minor and patch. Prerelease/build-metadata versions are rejected.
+or hand-editing of pins is needed. The root `Info.plist` is the authoritative
+numeric `major.minor.patch` source; `package.json` is synchronized in the same
+prepared commit, and the Go CLI and native builder read the plist. Minor resets
+patch; major resets minor and patch. Prerelease/build-metadata versions are
+rejected.
 
-The starting version is the manifest in the **dispatch commit**, not the latest
-release or a later branch HEAD. The already committed package-only **20.0.2**
-edit is preserved as the baseline, not interpreted as an unpublished reservation
-or silently changed back to 20.0.1: patch prepares **20.0.3**, minor **20.1.0**,
-major **21.0.0**. It does not publish 20.0.2 unchanged. The tag is exactly the
-prepared numeric version, with no `v` prefix. Existing tags, public releases and
-drafts (including 20.0.1) are never changed; any collision fails, rather than
-silently choosing another version.
+The starting version is the plist in the **dispatch commit**, not the latest
+release or a later branch HEAD. The migration baseline is **21.0.0**: patch
+prepares **21.0.1**, minor **21.1.0**, and major **22.0.0**. It does not publish
+21.0.0 unchanged. The tag is exactly the prepared numeric version, with no `v`
+prefix. Existing tags, public releases and drafts are never changed; any
+collision fails rather than silently choosing another version.
 
-Preflight creates one clean local commit, changing only `package.json`, directly
-on the dispatch SHA. Its identity and timestamp are deterministic for the run,
-so rerunning preparation does not bump twice or produce a different source SHA.
-A full Git bundle is handed to every native runner, the component job, signing
-and publication through the same run's `release-source` artifact. Each consumer
-checks out the prepared SHA before executing tests/build scripts. All CLI output,
-source inventories, compilation/runtime receipts, provenance, assets and the
-eventual tag identify that SHA, **not** `github.sha` (the dispatch parent).
-The run summary records both revisions and the version transition.
+Preflight creates one clean local commit, changing only `Info.plist` and
+`package.json`, directly on the dispatch SHA. Its identity and timestamp are
+deterministic for the run, so rerunning preparation does not bump twice or
+produce a different source SHA. A full Git bundle is handed to every native
+runner, the component job, signing and publication through the same run's
+`release-source` artifact. Each consumer checks out the prepared SHA before
+executing tests/build scripts. All CLI output, source inventories, compilation/
+runtime receipts, provenance, assets and the eventual tag identify that SHA,
+**not** `github.sha` (the dispatch parent). The run summary records both
+revisions and the version transition.
 
 Release asset uploads declare the exact binary byte `Content-Length` even when
 streaming through `gh api --input -`; GitHub's upload endpoint rejects an
@@ -212,55 +213,38 @@ verification before create-only tagging and publication. Record the recovery
 separately; do not rewrite the original signing/run provenance or pretend its
 failed publication job passed.
 
-The read-only **CI** workflow (`ci.yml`) exercises this
-same preparation, bundle artifact and reusable four-host/component verification
-handoff on a local patch commit for every push and pull request. It never calls release APIs, persists a source
-ref or runs signing/publication. This is separate from the manual production
-workflow, whose signing and publication jobs still exclude PR events.
+The read-only **CI** workflow (`ci.yml`) exercises this same preparation, bundle
+artifact and reusable four-host/component verification handoff on a local patch
+commit for every push and pull request. It never calls release APIs, persists a
+source ref or runs signing/publication. The manual production workflow excludes
+PR events and has no candidate-only mode.
 
-In GitHub's **Actions** tab, select **Build & Release**, then **Run
-workflow**. For publication, select branch **main**, choose the increment and
-enable **Publish a NEW version from main after all gates**. For a
-candidate-only rehearsal, leave that checkbox off (the default); feature branches
-are allowed for candidates, but tags are not dispatch sources. Candidates prepare
-the same bump and check version availability, but push no commit, branch or tag
-and create no GitHub release or draft. The workflow must exist on the default
+In GitHub's **Actions** tab, select **Build & Release**, then **Run workflow**.
+Select branch **main** and choose the increment. One dispatch prepares the
+version, runs every gate, and publishes after acceptance; there is no publish
+checkbox or separate candidate rehearsal. The workflow must exist on the default
 branch before GitHub exposes manual dispatch in the UI.
 
-Equivalent commands, after checking out the intended reviewed source locally:
+Equivalent command for a reviewed `main` dispatch:
 
 ```sh
-# Candidate only; --ref may instead name the feature branch being rehearsed.
-gh workflow run release.yml --repo miyako/hash --ref main \
-  -f increment=patch -F publish=false
-# Deliberate NEW public release of reviewed main, only after all gates.
-gh workflow run release.yml --repo miyako/hash --ref main \
-  -f increment=patch -F publish=true
+gh workflow run release.yml --repo miyako/hash --ref main -f increment=patch
 gh run list --repo miyako/hash --workflow release.yml --limit 5
 ```
 
 These are dispatch instructions, not a request to publish the current version.
 The source is the prepared immutable commit, never a moving branch. Publication
-requires `main` still equal the dispatch parent both at preflight and after
-all signing/runtime gates. If `main` advances, start a new dispatch: never rebase
-already tested artifacts onto different source. The workflow accepts only manual dispatch in `miyako/hash`;
-publications additionally require `refs/heads/main`. PRs and forks cannot publish.
+requires `main` still equal the dispatch parent both at preflight and after all
+signing/runtime gates. If `main` advances, start a new dispatch: never rebase
+already tested artifacts onto different source. PRs and forks cannot publish.
 The existing six Apple secrets above are sufficient; no new secret or personal
-access token is needed. All build, preflight and signing jobs have `contents: read`;
-only the final publication job receives the built-in token's `contents: write`
-and persisted checkout credentials for the guarded fast-forward version push.
-Branch protection/rulesets must permit that token to push this commit to `main`
-and create a version tag; required PRs or other restrictions can block it. No
-PAT, bypass, force rewrite or protection change is provided.
-One repository-wide `signed-release` concurrency group serializes candidates and
-publications without cancelling an in-progress run. Pending Actions runs can
-still be superseded by newer pending runs; this is not an unlimited release queue.
-Queued publication dispatches from a now-stale `main` fail rather than consuming
-an unexpected version. Full reruns reproduce the same prepared commit and
-replace same-run artifacts; partial reruns use the original outputs/bundle.
-Once publication has persisted the version commit, rerunning that publication
-fails its old-parent check (or an existing-object guard), never bumps again or
-resumes remote objects. Start a new dispatch for a new increment.
+access token is needed. Only the final publication job receives the built-in
+token's `contents: write` and persisted checkout credentials for the guarded
+fast-forward version push. Branch protection/rulesets must permit that token to
+push this commit to `main` and create a version tag; required PRs or other
+restrictions can block it. No PAT, bypass, force rewrite or protection change is
+provided. One repository-wide `signed-release` concurrency group serializes
+release runs.
 
 ### Publication, outputs and failure handling
 
@@ -288,7 +272,7 @@ The public asset contract is:
 After validating all final assets and refusing existing remote objects, the
 publisher persists the tested version commit to `main` using an exact-parent
 compare-and-swap lease. It independently verifies that the commit is one child
-of the dispatch base and changes only `package.json`; the push is fast-forward
+of the dispatch base and changes only `Info.plist` and `package.json`; the push is fast-forward
 only by construction. A concurrent branch update or denied write fails closed.
 Only after this post-gate push does it create a **new draft**, uploading all 15 assets without replacement,
 checks the remote asset set, uploaded state and sizes, and downloads each asset
@@ -297,8 +281,7 @@ candidate. Only then does it create a lightweight version tag at the tested SHA
 with the create-only Git ref API, verify that ref, and make the draft public and
 GitHub's Latest release. Notes link the exact source and Actions run/attempt.
 It rechecks the tag, public release and all downloaded public asset bytes afterward.
-The successful run summary links the release. Candidate-only runs stop after
-validation and artifact upload without any remote mutation.
+The successful run summary links the release.
 
 No signing or runtime failure can persist a version or reach publication, and no unsigned fallback is
 provided. An existing tag, public release **or draft** blocks publication; tags,
