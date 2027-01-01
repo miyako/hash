@@ -62,8 +62,9 @@ SECRET_NAMES = (
     "KEYCHAIN_PASSWORD", "NOTARYTOOL_APPLE_ID", "NOTARYTOOL_PASSWORD",
     "NOTARYTOOL_TEAM_ID",
 )
-CLI = "Resources/bin/macOS/hash"
-DYLIB = "Libraries/lib4d-arm64.dylib"
+CLI = "Contents/Resources/bin/macOS/hash"
+DYLIB = "Contents/Libraries/lib4d-arm64.dylib"
+RESOURCES = "Contents/Resources"
 CODE = {CLI: {"arm64", "x86_64"}, DYLIB: {"arm64"}}
 NATIVE = {"bin/macOS/hash", "bin/Windows/hash.exe", "bin/WindowsARM/hash.exe"}
 NATIVE_HOSTS = {"native-macos-15-intel", "native-macos-15",
@@ -226,6 +227,11 @@ def extract_component(archive, destination):
 def validate_input(archive, provenance, component, revision):
     if sha256(archive) != provenance.get("archive_sha256"):
         raise GateError("Pre-sign archive checksum mismatch")
+    if not (component / "Contents").is_dir():
+        raise GateError("Component package must use the Contents layout")
+    for old in ("Resources", "Libraries", "hash.4DZ", "Info.plist"):
+        if (component / old).exists():
+            raise GateError(f"Old-layout component entry is forbidden: {old}")
     files = inventory(component)
     verification = provenance.get("verification", {})
     if (files != provenance.get("component_files")
@@ -236,12 +242,12 @@ def validate_input(archive, provenance, component, revision):
             or verification.get("sourceDirty") is not False
             or verification.get("installed", {}).get("success") is not True):
         raise GateError("Pre-sign verification must describe this clean, tested revision")
-    native = json.loads((component / "Resources/native-provenance.json").read_text())
+    native = json.loads((component / RESOURCES / "native-provenance.json").read_text())
     if (native.get("source_revision") != revision or native.get("source_input_status")
             or set(native.get("artifacts", {})) != NATIVE):
         raise GateError("Invalid source/native provenance")
     for path, artifact in native["artifacts"].items():
-        if sha256(component / "Resources" / path) != artifact.get("sha256"):
+        if sha256(component / RESOURCES / path) != artifact.get("sha256"):
             raise GateError("Pre-sign native checksum mismatch")
     validate_code_inventory(component)
 
@@ -338,7 +344,7 @@ def validate_windows_evidence(evidence_directory, component, signing_commit,
             or {item.get("path") for item in files if isinstance(item, dict)} != set(WINDOWS)
             or len({item.get("path") for item in files if isinstance(item, dict)}) != len(WINDOWS)):
         raise GateError("Central Windows evidence does not cover exactly the approved executables")
-    native = json.loads((component / "Resources/native-provenance.json").read_text())
+    native = json.loads((component / RESOURCES / "native-provenance.json").read_text())
     records = {}
     for item in sorted(files, key=lambda entry: entry["path"]):
         name = item["path"]
@@ -361,7 +367,7 @@ def validate_windows_evidence(evidence_directory, component, signing_commit,
                 or str(signature.get("signer_root_sha256", "")).lower() != PUBLISHER_ROOT_SHA256
                 or str(signature.get("timestamp_root_sha256", "")).lower() != PUBLISHER_ROOT_SHA256):
             raise GateError(f"Signed bytes or central Authenticode evidence failed verification: {name}")
-        resource = component / "Resources" / WINDOWS[name]
+        resource = component / RESOURCES / WINDOWS[name]
         bundled = json.loads(json.dumps(native["artifacts"][WINDOWS[name]]))
         if (resource.read_bytes() != original
                 or bundled.get("sha256") != original_hash):
@@ -684,7 +690,8 @@ def smoke_cli(runner, binary, version, private):
 def make_zip(folder, archive):
     with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as output:
         for path in sorted(folder.rglob("*")):
-            output.write(path, path.relative_to(folder).as_posix())
+            relative = path.relative_to(folder).as_posix()
+            output.write(path, relative + "/" if path.is_dir() else relative)
 
 
 def private_directory():
@@ -778,7 +785,7 @@ def sign_release(source, output, secrets, notary_timeout, windows=None):
                 windows["unsigned_artifact_id"], windows["unsigned_artifact_digest"])
             for name, resource in WINDOWS.items():
                 shutil.copyfile(windows["evidence"] / "signed" / name,
-                                component / "Resources" / resource)
+                                component / RESOURCES / resource)
         for relative, expected in CODE.items():
             stdout, _ = runner.run("inspect code architectures", [
                 "/usr/bin/lipo", "-archs", component / relative])
@@ -825,12 +832,12 @@ def sign_release(source, output, secrets, notary_timeout, windows=None):
         after = inventory(component)
         expected_changes = set(CODE)
         if windows_signing:
-            expected_changes |= {"Resources/" + resource for resource in WINDOWS.values()}
+            expected_changes |= {"Contents/Resources/" + resource for resource in WINDOWS.values()}
         if (set(before) != set(after)
                 or {p for p in before if before[p] != after[p]} != expected_changes):
             raise GateError("Signing must change exactly the expected code objects")
         optional_windows = (
-            {f"hash.4dbase/Resources/{resource}" for resource in WINDOWS.values()}
+            {f"hash.4dbase/Contents/Resources/{resource}" for resource in WINDOWS.values()}
             if windows_signing else None)
         standalone = output / "standalone"
         standalone.mkdir()

@@ -23,12 +23,12 @@ class ReleaseInputs(unittest.TestCase):
         self.inputs = {"source": INPUTS.digest(b"source")}
         bundled = {"source_revision": self.revision, "source_input_status": [],
                    "source_inputs": self.inputs, "artifacts": {}}
-        files = {"hash.4DZ": b"compiled"}
+        files = {"Contents/hash.4DZ": b"compiled", "Contents/Info.plist": b"plist"}
         for name, (target, resource) in INPUTS.HOSTS.items():
             contents = resource.encode()
             checksum = INPUTS.digest(contents)
             bundled["artifacts"][resource] = {"sha256": checksum}
-            files["Resources/" + resource] = contents
+            files["Contents/Resources/" + resource] = contents
             native = {"source_revision": self.revision, "source_input_status": [],
                       "source_inputs": self.inputs, "host": {"go_host": target},
                       "execution": [{"target": target, "status": "passed", "mode": "native"}],
@@ -40,7 +40,7 @@ class ReleaseInputs(unittest.TestCase):
             executable = directory / resource
             executable.parent.mkdir(parents=True, exist_ok=True)
             executable.write_bytes(contents)
-        files["Resources/native-provenance.json"] = json.dumps(bundled).encode()
+        files["Contents/Resources/native-provenance.json"] = json.dumps(bundled).encode()
         self.component = self.artifacts / "component-verification"
         self.component.mkdir()
         self.archive = self.component / "hash.zip"

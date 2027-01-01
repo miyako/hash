@@ -25,6 +25,7 @@ class PreparationTests(unittest.TestCase):
         # Deliberately model the package-only 20.0.2 edit; stale pins do not
         # participate in the new production version source.
         (self.root / "package.json").write_text('{\n  "version": "20.0.2"\n}\n')
+        (self.root / "Info.plist").write_bytes(b"<plist><dict><key>CFBundleShortVersionString</key><string>20.0.2</string><key>CFBundleVersion</key><string>20.0.2</string><key>CFBundleName</key><string>hash</string><key>CFBundleDisplayName</key><string>hash</string></dict></plist>")
         (self.root / "old-pin.txt").write_text("20.0.1")
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -63,7 +64,7 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual((current, version), ("20.0.2", "20.0.3"))
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.git("rev-parse", "HEAD^"), self.base)
-        self.assertEqual(self.git("diff", "--name-only", self.base, revision), "package.json")
+        self.assertEqual(self.git("diff", "--name-only", self.base, revision), "Info.plist\npackage.json")
         self.assertIn(
             "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>",
             self.git("show", "-s", "--format=%B", revision))
@@ -136,13 +137,13 @@ class PreparationTests(unittest.TestCase):
 
     def test_dispatch_branch_checks_and_candidate_has_no_remote_writes(self):
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "miyako/hash",
-               "GITHUB_REF": "refs/heads/feature", "GITHUB_RUN_ID": "1234",
+               "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "1234",
                "GITHUB_OUTPUT": str(self.root / "build/output"),
                "GITHUB_STEP_SUMMARY": str(self.root / "build/summary")}
         with patch.dict(os.environ, env, clear=True), patch.object(PREPARE, "ROOT", self.root), \
                 patch.object(PUBLISH, "GitHub") as client, \
                 patch("sys.argv", ["prepare-release.py", "--base", self.base, "--increment", "patch"]):
-            client.return_value.request.side_effect = [None, []]
+            client.return_value.request.side_effect = [{"object": {"sha": self.base}}, None, []]
             PREPARE.main()
             self.assertTrue(all(call.args[0] == "GET" for call in client.return_value.request.call_args_list))
             self.assertIn("version=20.0.3", Path(env["GITHUB_OUTPUT"]).read_text())
@@ -154,7 +155,7 @@ class PreparationTests(unittest.TestCase):
     def test_publication_requires_main_and_fresh_dispatch(self):
         env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REPOSITORY": "miyako/hash",
                "GITHUB_REF": "refs/heads/feature", "GITHUB_RUN_ID": "1234"}
-        arguments = ["prepare-release.py", "--base", self.base, "--increment", "patch", "--publish"]
+        arguments = ["prepare-release.py", "--base", self.base, "--increment", "patch"]
         with patch.dict(os.environ, env, clear=True), patch("sys.argv", arguments):
             with self.assertRaisesRegex(RuntimeError, "from main"):
                 PREPARE.main()
@@ -171,7 +172,7 @@ class PreparationTests(unittest.TestCase):
         api = Mock()
         with self.assertRaisesRegex(RuntimeError, "full immutable base"):
             PUBLISH.persist_version(api, self.root, "main", revision)
-        with self.assertRaisesRegex(RuntimeError, "change only package.json"):
+        with self.assertRaisesRegex(RuntimeError, "change only Info.plist and package.json"):
             PUBLISH.persist_version(api, self.root, self.base, self.base)
         api.request.assert_not_called()
 
@@ -186,10 +187,9 @@ class PreparationTests(unittest.TestCase):
                 patch.object(PUBLISH, "GitHub") as client, patch("sys.argv", arguments):
             PREPARE.main()
             client.return_value.request.assert_not_called()
-        for event, publish in (("workflow_dispatch", []), ("pull_request", ["--publish"]),
-                               ("push", ["--publish"])):
+        for event in ("workflow_dispatch", "pull_request_target"):
             with patch.dict(os.environ, dict(env, GITHUB_EVENT_NAME=event), clear=True), \
-                    patch("sys.argv", arguments + publish):
+                    patch("sys.argv", arguments):
                 with self.assertRaisesRegex(RuntimeError, "read-only push or PR"):
                     PREPARE.main()
 

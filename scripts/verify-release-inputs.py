@@ -53,7 +53,7 @@ def validate(artifacts, revision, root=ROOT):
                     for path, value in manifest["component_files"].items()}
         if files != expected:
             raise RuntimeError("Pre-sign component file inventory mismatch")
-        bundled = json.loads(archive.read("hash.4dbase/Resources/native-provenance.json"))
+        bundled = json.loads(archive.read("hash.4dbase/Contents/Resources/native-provenance.json"))
     if bundled["source_revision"] != revision or bundled.get("source_input_status"):
         raise RuntimeError("Bundled native source must match clean release source")
     receipts = {}
