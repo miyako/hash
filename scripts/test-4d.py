@@ -127,6 +127,52 @@ def package(source, destination):
     return archive
 
 
+def assert_same_tree(source, destination):
+    """Require the runtime view to contain exactly the archived file bytes."""
+    source_files = {p.relative_to(source).as_posix(): p
+                    for p in source.rglob("*") if p.is_file()}
+    destination_files = {p.relative_to(destination).as_posix(): p
+                         for p in destination.rglob("*") if p.is_file()}
+    if source_files.keys() != destination_files.keys():
+        raise RuntimeError("Runtime view file inventory differs from the component archive")
+    for relative, source_path in source_files.items():
+        if source_path.read_bytes() != destination_files[relative].read_bytes():
+            raise RuntimeError(f"Runtime view bytes differ from the component archive: {relative}")
+
+
+def prepare_host_component(installed):
+    """Prepare the exact-byte runtime view required by tool4d 20.8.
+
+    The 20.8 component scanner does not discover a .4DZ nested only below
+    Contents/. Keep the release package unchanged, but stage its compiled file,
+    Resources and Libraries adjacent to one another for this host execution.
+    """
+    contents = installed / "Contents"
+    if not contents.exists():
+        return False, installed / "hash.4DZ"
+    if not contents.is_dir():
+        raise RuntimeError("Component Contents entry must be a directory")
+    compiled = contents / "hash.4DZ"
+    resources = contents / "Resources"
+    libraries = contents / "Libraries"
+    if not compiled.is_file() or not resources.is_dir() or not libraries.is_dir():
+        raise RuntimeError("Contents layout requires hash.4DZ, Resources and Libraries")
+    runtime = installed.parent
+    staged_compiled = runtime / "hash.4DZ"
+    staged_resources = runtime / "Resources"
+    staged_libraries = runtime / "Libraries"
+    shutil.copy2(compiled, staged_compiled)
+    shutil.copytree(resources, staged_resources)
+    shutil.copytree(libraries, staged_libraries)
+    if compiled.read_bytes() != staged_compiled.read_bytes():
+        raise RuntimeError("Runtime view compiled component differs from the archive")
+    assert_same_tree(resources, staged_resources)
+    assert_same_tree(libraries, staged_libraries)
+    # Do not leave a second component with the same name to overload this one.
+    shutil.rmtree(installed)
+    return True, staged_compiled
+
+
 def test_installed(engine, component):
     host = BUILD / "installed host ' \" quotes $ &"
     staging = BUILD / "installed-host-compilation"
@@ -141,18 +187,21 @@ def test_installed(engine, component):
     methods = project.parent / "Sources/Methods"
     methods.mkdir(parents=True)
     shutil.copy2(ROOT / "tests/host/test_installed.4dm", methods / "test_installed.4dm")
-    compile_project(engine, project, "installed-host", [installed / "Contents/hash.4DZ"])
+    contents_layout, compiled = prepare_host_component(installed)
+    compile_project(engine, project, "installed-host", [compiled])
     # 4D's clang invocation cannot compile paths containing literal quotes.
     # Move the compiled host afterward to verify hostile runtime resource paths.
     staging.rename(host)
     project = host / "Project/host.4DProject"
     installed = host / "Components/hash.4dbase"
+    expected_executable = (host / "Components/Resources/bin/macOS/hash" if contents_layout
+                           else installed / "Resources/bin/macOS/hash")
     cases = fixtures(host)
     report = host / "installed-results.json"
     report.unlink(missing_ok=True)
     run_engine(engine, project, "test_installed",
                {"report": str(report), "cases": cases,
-                "expectedExecutable": str(installed / "Contents/Resources/bin/macOS/hash")})
+                "expectedExecutable": str(expected_executable)})
     result = json.loads(report.read_text())
     (BUILD / "installed-results.json").write_text(json.dumps(result, indent=2) + "\n")
     if result.get("success") is not True:

@@ -47,6 +47,14 @@ The `.4DZ` is a standard ZIP with an explicit `Project/` root, directory entries
 `Libraries/` and `Resources/` under `Contents/`, adjacent to `hash.4DZ`, and include
 `Contents/Info.plist`.
 
+For the tool4d 20.8 installed-host check only, the harness stages an exact-byte
+runtime view with the archived `.4DZ`, `Resources/`, and `Libraries/` adjacent in
+`Components/`, because that scanner does not discover a `.4DZ` nested only below
+`Contents/`. The helper compares file inventories and bytes before removing the
+duplicate package from the test host. The source package, release ZIP, and
+verification inventory remain strictly `Contents/`; no legacy entries are added
+to the release artifact.
+
 ## Engines and evidence
 
 Available installed engine: tool4d **21 R4 build 21R4.100208**, ARM64. The installed
